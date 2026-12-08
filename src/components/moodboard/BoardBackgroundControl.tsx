@@ -23,14 +23,14 @@ export function isDarkBoard(color: string) {
   return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722 < .23;
 }
 
-export function MoodboardSettings({ background, change, preferences, save, audio, readOnly, desktopSettings }: {
+export function MoodboardSettings({ background, change, preferences, save, audio, readOnly, appSettings }: {
   background: BoardBackground;
   change: (next: BoardBackground) => void;
   preferences: BoardPreferences;
   save: (next: BoardPreferences) => void;
   audio: ReturnType<typeof useTactileAudio>;
   readOnly: boolean;
-  desktopSettings?: ReactNode;
+  appSettings: ReactNode;
 }) {
   const host = useRef<HTMLDetailsElement>(null);
   const summary = useRef<HTMLElement>(null);
@@ -39,7 +39,7 @@ export function MoodboardSettings({ background, change, preferences, save, audio
       if (host.current?.open && event.target instanceof Node && !host.current.contains(event.target)) host.current.open = false;
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !host.current?.open) return;
+      if (event.key !== 'Escape' || !host.current?.open || document.querySelector('dialog[open]')) return;
       event.preventDefault();
       host.current.open = false;
       summary.current?.focus();
@@ -55,7 +55,7 @@ export function MoodboardSettings({ background, change, preferences, save, audio
     <summary ref={summary} aria-label="Настройки мудборда" title="Настройки мудборда"><Settings size={17} /></summary>
     <div className="ed-settings-panel mood-background-panel" aria-label="Настройки мудборда">
       <strong>Настройки</strong>
-      {desktopSettings}
+      {appSettings}
       <fieldset disabled={readOnly}><legend>Фон холста</legend>
       <div className="mood-background-presets">
         {PRESETS.map(({ name, color }) => <button type="button" key={name} aria-pressed={background.color.toLowerCase() === color}

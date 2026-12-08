@@ -13,14 +13,15 @@ export interface CoverEntry {
 
 const number = (n: number) => String(n).padStart(2, '0');
 
-export function EditorialIndex({ entries, style, open, create, openFolder, current, desktopSettings }: {
+export function EditorialIndex({ entries, style, open, create, openFolder, current, appSettings, versionPill }: {
   entries: CoverEntry[];
   style: CSSProperties;
   open: (entry: CoverEntry) => void;
   create: () => void;
   openFolder: () => void;
   current: string | undefined;
-  desktopSettings?: ReactNode;
+  appSettings: ReactNode;
+  versionPill: ReactNode;
 }) {
   const initial = Math.max(0, entries.findIndex(e => e.id === current));
   const [selected, setSelected] = useState(initial);
@@ -94,10 +95,13 @@ export function EditorialIndex({ entries, style, open, create, openFolder, curre
         <button type="button" className="ed-index-create" aria-label="+ Проект" onClick={create}><Plus size={13} /> Проект</button>
         <button type="button" aria-haspopup="dialog" onClick={showProjectIndex}>Проекты</button>
         <button onClick={() => document.querySelector<HTMLInputElement>('.ed-scrubber input')?.focus()}>Архив</button>
-        {desktopSettings && <details className="ed-settings">
-          <summary aria-label="Настройки приложения" title="Настройки приложения"><Settings size={17} /></summary>
-          <div className="ed-settings-panel mood-background-panel">{desktopSettings}</div>
-        </details>}
+        <div className="viewer-app-menu">
+          {versionPill}
+          <details className="ed-settings">
+            <summary aria-label="Настройки приложения" title="Настройки приложения"><Settings size={17} /></summary>
+            <div className="ed-settings-panel mood-background-panel">{appSettings}</div>
+          </details>
+        </div>
       </nav>
     </header>
     <main className="ed-index-main">

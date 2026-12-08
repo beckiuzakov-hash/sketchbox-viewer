@@ -38,11 +38,12 @@ function photoPreview(collection: BoardItem[], index: number): Preview {
   })) };
 }
 
-export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSettings }: {
+export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSettings, versionPill }: {
   folder?: FolderSession;
   openFolder: () => void;
   closeFolder: () => void;
-  desktopSettings?: ReactNode;
+  appSettings: ReactNode;
+  versionPill: ReactNode;
 }) {
   const projects = useViewerStore(s => s.projects);
   const project = useViewerStore(s => s.projects.find(item => item.id === s.activeId));
@@ -593,7 +594,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
   const pan = gesture.current?.mode === 'pan' && drag ? drag : { x: 0, y: 0 };
   if (indexOpen) return <EditorialIndex entries={entries} style={textures}
     open={entry => void openCover(entry)} create={() => void createCoverProject()} openFolder={openFolder} current={project?.id}
-    desktopSettings={desktopSettings} />;
+    appSettings={appSettings} versionPill={versionPill} />;
 
   const threads = data.sets.flatMap(root => boardThreads(data, root));
   const selectedPhotos = selection.filter(item => item.kind === 'photo' && !item.locked);
@@ -706,7 +707,8 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
         <button type="button" aria-pressed={!masonry} onClick={() => changeLayout(false)}>Холст</button>
       </div>
       <div className="mood-header-actions">
-        <MoodboardSettings background={background} readOnly={readOnly} audio={audio} preferences={preferences} save={savePreferences} desktopSettings={desktopSettings}
+        {versionPill}
+        <MoodboardSettings background={background} readOnly={readOnly} audio={audio} preferences={preferences} save={savePreferences} appSettings={appSettings}
           change={next => editPage(board => ({ ...board, background: next }))} />
         {!folder && <span className="viewer-status" aria-live="polite">{saveStatus === 'saved' ? 'Сохранено' : saveStatus === 'saving' ? 'Сохраняем…' : 'Ошибка сохранения'}</span>}
         {!folder && <button type="button" className="ed-header-action" title="Имя автора" onClick={() => {
@@ -886,7 +888,9 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
           </div>
         </header>
         <div className="ed-board-content">
-        <div className="mood-canvas-toolbar" hidden={!selection.length}>
+        <div className="mood-canvas-toolbar" hidden={!selection.length}
+          onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}
+          onMouseDown={e => e.stopPropagation()} onChange={e => e.stopPropagation()}>
           {!readOnly && selection.length > 0 && <>
             {!!selectedPhotos.length && <>
               <button onClick={() => setGroupName('')}>Объединить в доску</button>

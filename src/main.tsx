@@ -141,11 +141,12 @@ function Viewer() {
       }} />
     {ready ? <MoodboardWorkspace key={folder?.id ?? activeId} folder={folder}
       openFolder={() => void (desktop ? openDesktopFolder() : openFolder(pickDirectory, true))}
-      desktopSettings={desktopControls.settings}
+      appSettings={desktopControls.settings} versionPill={desktopControls.versionPill}
       closeFolder={() => { request.current?.abort(); updateFolder(); }} /> : <main className="viewer-start" aria-live="polite">
       <h1>SketchBox Viewer</h1><p>{notice || 'Открываем проекты…'}</p>
     </main>}
     {desktopControls.banner}
+    {desktopControls.about}
     {ready && notice && <div className="viewer-notice" role="alert">
       {notice}{fallback && <button type="button" className="viewer-directory-fallback" onClick={() => directoryInput.current?.click()}><FolderOpen size={16} /> Выбрать папку</button>}<button type="button" aria-label="Закрыть уведомление" onClick={() => notify('')}><X size={16} /></button>
     </div>}
