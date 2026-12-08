@@ -844,6 +844,11 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder }: {
                 onClick={() => void saveFolderPhotos()}>{savingFolder ? 'Сохраняем…' : 'Сохранить в проект'}</button>}
             </div>
             <div className="ed-grid-options">
+              <button type="button" className="ed-favorites-filter" aria-pressed={!!filters.favorite}
+                onClick={() => applyFilters({ ...filters, favorite: !filters.favorite })}>
+                <span aria-hidden="true">{filters.favorite ? '♥' : '♡'}</span> Избранное
+                {filters.favorite && <span>{photos.filter(photo => photo.favorite).length}</span>}
+              </button>
               <MoodboardFilterMenu filters={filters} set={next => {
                 if (!next.author) setChatFilter(undefined);
                 applyFilters(next);

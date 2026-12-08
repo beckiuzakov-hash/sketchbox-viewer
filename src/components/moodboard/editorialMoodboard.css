@@ -355,6 +355,11 @@
 .ed-workspace-header { padding-block:0; }
 .ed-workspace-header .ed-grid-heading { min-height:42px; gap:8px; }
 .ed-grid-options { display:flex; align-items:center; gap:6px; flex:none; margin-left:auto; }
+.ed-board .ed-favorites-filter {
+  display:inline-flex; align-items:center; gap:5px; white-space:nowrap;
+  padding:5px 7px; font-size:13px; font-weight:500; border-radius:8px;
+}
+.ed-board .ed-favorites-filter[aria-pressed=true] { background:#302a24; color:#faf8f4; }
 .ed-workspace-header .ed-grid-title { margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ed-board-tools { display:flex; align-items:center; gap:2px; min-width:0; overflow-x:auto; scrollbar-width:none; }
 .ed-board .ed-board-tools button {
@@ -391,6 +396,10 @@
   .ed-board .ed-settings-panel { right:8px; top:100%; }
   .ed-workspace-header { padding-inline:8px; }
   .ed-workspace-header .ed-grid-title { font-size:20px; }
+}
+@media(max-width:540px) {
+  .ed-workspace-header .ed-grid-heading { flex-wrap:wrap; }
+  .ed-grid-options { flex-basis:100%; justify-content:flex-end; }
 }
 .ed-board-content { flex:1; min-height:0; position:relative; }
 .ed-board-content .ed-masonry-scroll { inset:0; padding-top:16px; user-select:none; }

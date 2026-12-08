@@ -31,7 +31,7 @@ export function MoodboardFilterMenu({ filters, set, authors, swatches, showDates
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
   }, []);
-  const count = Object.values(filters).filter(Boolean).length;
+  const count = [filters.author, filters.color, filters.date].filter(Boolean).length;
   const dots = (colors: readonly (readonly [string, string])[]) => colors.map(([color, label]) => (
     <button type="button" className="mood-filter-dot" key={color} aria-label={label} title={label}
       aria-pressed={filters.color?.toLowerCase() === color.toLowerCase()} style={{ backgroundColor: color }}
@@ -41,9 +41,6 @@ export function MoodboardFilterMenu({ filters, set, authors, swatches, showDates
     <details ref={menu}>
       <summary>Фильтр</summary>
       <div className="mood-filter-menu">
-        <button type="button" aria-pressed={!!filters.favorite} onClick={() => set({ ...filters, favorite: !filters.favorite })}>
-          <span aria-hidden="true">{filters.favorite ? '♥' : '♡'}</span> Избранное
-        </button>
         <details>
           <summary>Участники</summary>
           <div className="mood-filter-options" role="group" aria-label="Фильтр по автору">
@@ -72,7 +69,8 @@ export function MoodboardFilterMenu({ filters, set, authors, swatches, showDates
         <button type="button" onClick={() => { if (menu.current) menu.current.open = false; showDates(); }}>По дате</button>
       </div>
     </details>
-    {!!count && <button type="button" className="mood-filter-reset" aria-label="Сбросить фильтры" onClick={() => set({})}>{count}<X size={12} /></button>}
+    {!!count && <button type="button" className="mood-filter-reset" aria-label="Сбросить фильтры"
+      onClick={() => set({ favorite: filters.favorite })}>{count}<X size={12} /></button>}
   </div>;
 }
 

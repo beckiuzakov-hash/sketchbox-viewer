@@ -5,7 +5,6 @@ type Point = { x: number; y: number };
 type View = Point & { zoom: number };
 const fit: View = { x: 0, y: 0, zoom: 1 };
 const DRAG_THRESHOLD = 5;
-const DOUBLE_CLICK_WINDOW = 500;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const midpoint = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -20,7 +19,6 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
   const [hud, setHud] = useState(true);
   const [dragging, setDragging] = useState(false);
   const hideTimer = useRef(0);
-  const closeTimer = useRef(0);
   const pointers = useRef(new Map<number, Point>());
   const mousePress = useRef<{ origin: Point; moved: boolean; panning: boolean }>();
   const cleanClickCount = useRef(0);
@@ -91,7 +89,6 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     observer.observe(element);
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
-      window.clearTimeout(closeTimer.current);
       showHud();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1;
       zoomAt(transform.current.zoom * Math.exp(clamp(-event.deltaY * unit * .0023, -1.5, 1.5)),
@@ -102,7 +99,6 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
       observer.disconnect();
       element.removeEventListener('wheel', wheel);
       window.clearTimeout(hideTimer.current);
-      window.clearTimeout(closeTimer.current);
     };
   }, []);
 
@@ -110,7 +106,6 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     if (event.button !== 0 || pointers.current.size >= 2) return;
     const point = { x: event.clientX, y: event.clientY };
     if (event.pointerType === 'mouse') {
-      window.clearTimeout(closeTimer.current);
       mousePress.current = { origin: point, moved: false, panning: false };
     }
     if (event.pointerType === 'touch') {
@@ -162,8 +157,7 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
         !document.elementFromPoint(point.x, point.y)?.closest('.ed-photo-hud');
       cleanClickCount.current = clean ? cleanClickCount.current + 1 : 0;
       if (clean && (transform.current.zoom <= 1.02 || isBackdrop(point))) {
-        // Let the browser deliver a double-click before acting on the first release.
-        closeTimer.current = window.setTimeout(close, DOUBLE_CLICK_WINDOW);
+        close();
       }
       return;
     }
@@ -190,12 +184,9 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     <div ref={viewport} className="ed-photo-viewbox" data-zoomed={view.zoom > 1} data-dragging={dragging}
       onPointerDown={start} onPointerMove={move} onPointerUp={finish}
       onPointerCancel={event => finish(event, true)} onLostPointerCapture={event => finish(event, true)}
-      onDoubleClick={event => {
+      onDoubleClick={() => {
         if (performance.now() - lastTouch.current <= 600) return;
-        if (cleanClickCount.current >= 2) {
-          window.clearTimeout(closeTimer.current);
-          toggleZoom({ x: event.clientX, y: event.clientY });
-        }
+        if (cleanClickCount.current >= 2 && transform.current.zoom > 1.02) apply(fit);
         cleanClickCount.current = 0;
       }}>
       {source ? <img ref={image} src={source} alt={name} draggable={false}
@@ -203,7 +194,7 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
         : failed && <p role="alert">Не удалось открыть фото.</p>}
     </div>
     <div className="ed-photo-hud" data-visible={hud} aria-label="Управление полноэкранным просмотром"
-      onPointerDown={() => window.clearTimeout(closeTimer.current)} onPointerMove={showHud} onFocus={showHud}>
+      onPointerMove={showHud} onFocus={showHud}>
       <button type="button" aria-label="Предыдущее фото" disabled={!canStep} onClick={() => step(-1)}><ArrowLeft size={16} /></button>
       <button type="button" aria-label="Уменьшить" disabled={view.zoom <= 1} onClick={() => nudge(1 / 1.25)}><Minus size={15} /></button>
       <output aria-label="Масштаб фото">{Math.round(view.zoom * 100)}%</output>
