@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Maximize2, X } from 'lucide-react';
 import { useImageUrl } from './useImageUrl';
 import { boardPalette } from '../../services/moodboard';
-import type { BoardItem, CropRect } from '../../types/moodboard';
+import type { BoardItem, CropRect, DesktopImage } from '../../types/moodboard';
 import { tactileTick } from './tactileAudio';
 import { keyLabel, type BoardKeys } from './moodboardPreferences';
 import { useCoverFlowMotion } from './useCoverFlowMotion';
 import { FavoritePhotoButton } from './MoodboardFilters';
 import { PurePhotoViewer } from './PurePhotoViewer';
+import { useDesktopThumbnail } from './useDesktopThumbnail';
 
-export type BoardPreviewPhoto = { name: string; source?: string; load?: () => Promise<File>; prepare?: () => Promise<string>; itemId?: string; origin?: string };
+export type BoardPreviewPhoto = { name: string; source?: string; load?: () => Promise<File>; prepare?: () => Promise<string>; itemId?: string; origin?: string; desktopImage?: DesktopImage };
 
 export function CropPhoto({ item, commit, close }: { item: BoardItem; commit: (crop: CropRect | undefined) => void; close: () => void }) {
   const [crop, setCrop] = useState(item.crop);
@@ -63,7 +64,10 @@ function usePreviewSource(photo: BoardPreviewPhoto | undefined) {
 function InspectCover({ photo, distance, active, choose }: {
   photo: BoardPreviewPhoto; distance: number; active: boolean; choose: () => void;
 }) {
-  const { source, failed } = usePreviewSource(photo);
+  const thumbnailOnly = !active && !!photo.desktopImage;
+  const thumbnail = useDesktopThumbnail(thumbnailOnly ? photo.desktopImage : undefined, 'cover');
+  const { source: original, failed } = usePreviewSource(thumbnailOnly ? undefined : photo);
+  const source = thumbnailOnly ? thumbnail : original;
   const amount = Math.abs(distance);
   return <button type="button" className="ed-inspect-cover" data-active={active}
     aria-label={photo.name} aria-current={active ? 'true' : undefined} title={active ? 'Полный экран' : undefined}
@@ -72,7 +76,7 @@ function InspectCover({ photo, distance, active, choose }: {
       opacity: Math.max(0, 1 - amount * .62),
       zIndex: Math.round(30 - amount * 10),
     }} onClick={choose}>
-    {source ? <img src={source} draggable={false} alt="" /> : failed && active ? <span>Не удалось открыть фото.</span> : null}
+    {source ? <img src={source} decoding="async" draggable={false} alt="" /> : failed && active ? <span>Не удалось открыть фото.</span> : null}
   </button>;
 }
 

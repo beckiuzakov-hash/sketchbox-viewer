@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, PointerEvent, ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Frame, ImagePlus, Link2, Palette, Plus, StickyNote, Users, X, LayoutGrid } from 'lucide-react';
 import { useViewerStore } from '../../store/useViewerStore';
@@ -10,6 +10,8 @@ import { MoodboardSettings, DEFAULT_BOARD_BACKGROUND, isDarkBoard } from './Boar
 import { keyLabel, useMoodboardPreferences } from './moodboardPreferences';
 import { FavoritePhotoButton, MoodboardDateWheel, MoodboardFilterMenu, photoAuthor, photoDay, type PhotoFilters } from './MoodboardFilters';
 import { usePhotoColorIndex } from './usePhotoColorIndex';
+import { VirtualMasonry, type MasonryHandle } from './VirtualMasonry';
+import { useDesktopThumbnail } from './useDesktopThumbnail';
 import { COLOR_MATCH_THRESHOLD, extractPhotoColors, hexToLab, photoColorScore, representativeColors } from '../../services/colorMatcher';
 import { avatarColor, boardThreads, MoodAvatar, useMoodboardRoster, useSeenMessages } from './MoodboardActivity';
 import { EditorialIndex, type CoverEntry } from './EditorialIndex';
@@ -30,7 +32,7 @@ const textTarget = (target: EventTarget | null) => target instanceof HTMLElement
 
 function photoPreview(collection: BoardItem[], index: number): Preview {
   return { index, photos: collection.map((item, i) => ({
-    name: photoTitle(item, i), itemId: item.id, origin: item.sourceName,
+    name: photoTitle(item, i), itemId: item.id, origin: item.sourceName, desktopImage: item.desktopImage,
     source: item.crop ? undefined : item.source,
     prepare: item.crop ? async () => (await boardPhoto(item.source!, item.crop)).source : undefined,
   })) };
@@ -104,6 +106,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
   const [chatView, setChatView] = useState<'chat' | 'people'>('chat');
   const [chatFilter, setChatFilter] = useState<string>();
   const [filters, setFilters] = useState<PhotoFilters>({});
+  const [colorPanelOpen, setColorPanelOpen] = useState(false);
   const [dateWheel, setDateWheel] = useState(false);
   const [draft, setDraft] = useState('');
   const [draftPhotoId, setDraftPhotoId] = useState<string>();
@@ -121,6 +124,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
   const [zoom, setZoom] = useState(1);
   const [drag, setDrag] = useState<Point>();
   const surface = useRef<HTMLDivElement>(null);
+  const masonryGrid = useRef<MasonryHandle>(null);
   const toolbarRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current;
@@ -141,7 +145,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
   const indexedPhotos = useMemo(() => [...photos, ...page.items.flatMap(item =>
     item.childId ? (data.boards[item.childId]?.items ?? []).filter(child => child.kind === 'photo') : [],
   )], [photos, page.items, data.boards]);
-  const palettes = usePhotoColorIndex(indexedPhotos, !!filters.color);
+  const { palettes, progress } = usePhotoColorIndex(indexedPhotos, !indexOpen && (colorPanelOpen || !!filters.color));
   const scores = useMemo(() => {
     if (!filters.color) return new Map<string, number>();
     const target = hexToLab(filters.color);
@@ -151,23 +155,30 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
     ...representativeColors(photos.flatMap(photo => palettes.get(photo.id) ?? [])),
     ...page.items.flatMap(item => item.kind === 'color' && item.source ? [item.source] : []),
   ])], [palettes, photos, page.items]);
-  const indexingColors = !!filters.color && photos.some(photo => photo.source && !palettes.has(photo.id));
-  const messageDates = new Map(page.messages.filter(message => message.photoId).map(message => [message.photoId, message.time]));
-  const dayFor = (photo: BoardItem) => {
+  const messageDates = useMemo(() => new Map(page.messages.filter(message => message.photoId)
+    .map(message => [message.photoId, message.time])), [page.messages]);
+  const dayFor = useCallback((photo: BoardItem) => {
     const time = photo.addedAt ?? messageDates.get(photo.id);
     return time === undefined ? undefined : photoDay(time);
-  };
-  const dates = [...new Set(photos.map(dayFor).filter((day): day is string => !!day))].sort().reverse();
-  const isVisible = (item: BoardItem) => item.kind !== 'photo' || (
+  }, [messageDates]);
+  const dates = useMemo(() => dateWheel
+    ? [...new Set(photos.map(dayFor).filter((day): day is string => !!day))].sort().reverse() : [], [dateWheel, photos, dayFor]);
+  const isVisible = useCallback((item: BoardItem) => item.kind !== 'photo' || (
     (!filters.favorite || !!item.favorite) && (!filters.author || photoAuthor(item) === filters.author) &&
     (!filters.date || dayFor(item) === filters.date) &&
     (!filters.color || (scores.get(item.id) ?? Infinity) <= COLOR_MATCH_THRESHOLD)
-  );
-  const visibleItems = page.items.filter(isVisible);
-  const visiblePhotos = visibleItems.filter(item => item.kind === 'photo');
-  if (filters.color && masonry) visiblePhotos.sort((a, b) => scores.get(a.id)! - scores.get(b.id)!);
-  const galleryItems = filters.color ? [...visiblePhotos, ...visibleItems.filter(item => item.kind !== 'photo')] : visibleItems;
-  const selection = visibleItems.filter(item => selected.includes(item.id));
+  ), [dayFor, filters, scores]);
+  const visibleItems = useMemo(() => page.items.filter(isVisible), [page.items, isVisible]);
+  const visiblePhotos = useMemo(() => {
+    const result = visibleItems.filter(item => item.kind === 'photo');
+    if (filters.color && masonry) result.sort((a, b) => scores.get(a.id)! - scores.get(b.id)!);
+    return result;
+  }, [visibleItems, filters.color, masonry, scores]);
+  const galleryItems = useMemo(() => filters.color
+    ? [...visiblePhotos, ...visibleItems.filter(item => item.kind !== 'photo' && item.kind !== 'color')]
+    : visibleItems.filter(item => item.kind !== 'color'), [filters.color, visibleItems, visiblePhotos]);
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const selection = useMemo(() => visibleItems.filter(item => selectedIds.has(item.id)), [visibleItems, selectedIds]);
   const one = selection.length === 1 ? selection[0] : undefined;
   const draftPhoto = photos.find(photo => photo.id === draftPhotoId);
   const cropItem = photos.find(item => item.id === cropId);
@@ -399,7 +410,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
     const rect = surface.current!.querySelector('.ed-board-content')!.getBoundingClientRect();
     setOffset({ x: rect.width / 2 - (item.x + item.width / 2) * zoom, y: rect.height / 2 - (item.y + item.height / 2) * zoom });
     select([item.id], photoCaption(item));
-    if (masonry) requestAnimationFrame(() => document.getElementById('mood-item-' + item.id)?.scrollIntoView({ block: 'nearest' }));
+    if (masonry) requestAnimationFrame(() => masonryGrid.current?.scrollToItem(item.id));
   }
   async function viewPhoto(photo = selection.find(item => item.kind === 'photo') ?? visiblePhotos[0]) {
     if (!photo) return;
@@ -665,9 +676,9 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
       ? { ...item, favorite: !item.favorite } : item) }));
   }
 
-  const tiles = (items: BoardItem[]) => items.map(item => <BoardTile key={item.id} item={item} board={item.childId ? data.boards[item.childId] : undefined}
+  const renderTile = (item: BoardItem) => <BoardTile key={item.id} item={item} board={item.childId ? data.boards[item.childId] : undefined}
     isVisible={isVisible} favorite={() => toggleFavorite(item.id)}
-    selected={selected.includes(item.id)} readOnly={readOnly} folderPhoto={!!folder} start={pointerDown}
+    selected={selectedIds.has(item.id)} readOnly={readOnly} folderPhoto={!!folder} start={pointerDown}
     grid={masonry} swapSelection={swapSelection} select={(toggle, range) => {
       const first = visiblePhotos.findIndex(photo => photo.id === rangeAnchor.current);
       const last = visiblePhotos.indexOf(item);
@@ -678,7 +689,8 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
     }}
     showAuthor={item.authorId ? item.authorId !== authorId : !!item.author && item.author !== author}
     open={() => item.childId && navigate([...path, item.childId])} show={() => void viewPhoto(item)}
-    onColor={source => updateItem(item.id, { source, text: source })} />);
+    onColor={source => updateItem(item.id, { source, text: source })} />;
+  const tiles = (items: BoardItem[]) => items.map(renderTile);
 
   return <div className="mood-workspace ed-board" data-folder={!!folder} style={textures}>
     <header className="mood-header">
@@ -865,7 +877,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
                 if (!next.author) setChatFilter(undefined);
                 applyFilters(next);
               }} authors={[...filterAuthors].map(([id, name]) => ({ id, name }))}
-                swatches={boardSwatches} showDates={() => setDateWheel(open => !open)} />
+                swatches={boardSwatches} showDates={() => setDateWheel(open => !open)} onColorPanelChange={setColorPanelOpen} />
               {masonry ? <div className="ed-columns" role="group" aria-label="Колонки сетки">
                 {([2, 3, 4] as const).map(count => <button key={count} type="button" aria-label={`${count} колонки`}
                   aria-pressed={gridColumns === count} onClick={() => setColumns(count)}>{count}</button>)}
@@ -941,13 +953,11 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSet
           {page.items.some(item => item.kind === 'color') && <div className="ed-palette-strip" aria-label="Цвета доски">
             {tiles(page.items.filter(item => item.kind === 'color'))}
           </div>}
-          <div className="ed-masonry" style={columns ? { '--ed-grid-columns': columns } as CSSProperties : undefined}>
-            {tiles(galleryItems.filter(item => item.kind !== 'color'))}
-          </div>
+          <VirtualMasonry ref={masonryGrid} items={galleryItems} columns={gridColumns} renderItem={renderTile} />
         </div>}
         {dateWheel && <MoodboardDateWheel dates={dates} chosen={filters.date} set={date => applyFilters({ ...filters, date })}
           close={() => setDateWheel(false)} />}
-        {indexingColors ? <p className="mood-filter-empty" role="status">Анализируем цвета фото…</p>
+        {progress ? <p className="mood-filter-empty" role="status">Анализируем цвета фото · {progress.done} / {progress.total}</p>
           : !!photos.length && !visiblePhotos.length && <p className="mood-filter-empty">Нет фото по выбранным фильтрам</p>}
         {!masonry && dropPrompt && <div className="ed-canvas-drop">{dropPrompt}</div>}
         {!masonry && <div className="mood-world" style={{ transform: `translate(${offset.x + pan.x * zoom}px,${offset.y + pan.y * zoom}px) scale(${zoom})` }}>
@@ -1029,18 +1039,7 @@ function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, 
     ? boardPhotos.length + ' фото'
     : String(board?.items.length ?? 0);
   const caption = photoCaption(item);
-  const tile = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const node = tile.current;
-    if (!grid || !node) return;
-    const observer = new ResizeObserver(([entry]) => {
-      const span = 'span ' + Math.ceil(entry.contentRect.height + 8);
-      if (node.style.gridRowEnd !== span) node.style.gridRowEnd = span;
-    });
-    observer.observe(node);
-    return () => { observer.disconnect(); node.style.gridRowEnd = ''; };
-  }, [grid]);
-  return <article ref={tile} id={'mood-item-' + item.id} className={'mood-tile mood-' + item.kind} data-selected={selected} data-locked={!!item.locked}
+  return <article id={'mood-item-' + item.id} className={'mood-tile mood-' + item.kind} data-selected={selected} data-locked={!!item.locked}
     style={grid ? undefined : { left: item.x, top: item.y, width: item.width, height: item.height }} tabIndex={grid || folderPhoto ? 0 : undefined}
     aria-label={caption || 'Фото'} onPointerDown={grid ? undefined : e => start(e, item)}
     onClick={grid || folderPhoto ? e => {
@@ -1055,7 +1054,7 @@ function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, 
       if (e.code === 'Space' && (item.kind !== 'photo' || e.shiftKey)) { e.preventDefault(); select(e.shiftKey); }
     } : undefined}
     onDoubleClick={() => item.kind === 'board' ? open() : !grid && !folderPhoto && item.kind === 'photo' && show()}>
-    {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} lazy={folderPhoto} /></div>
+    {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} lazy={grid || folderPhoto} /></div>
       {(!readOnly || folderPhoto) && <FavoritePhotoButton favorite={item.favorite} toggle={favorite} />}
       {grid && (!readOnly || folderPhoto) && <input type="checkbox" className="ed-photo-check" checked={selected}
         aria-label="Выбрать фото" onChange={() => select(true)} />}
@@ -1065,7 +1064,7 @@ function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, 
     {item.kind === 'color' && <><div className="mood-color-fill" style={{ background: item.source }} />{!readOnly && <input type="color" aria-label="Цвет карточки" value={item.source}
       onChange={e => onColor(e.target.value)} />}<span>{item.source?.toUpperCase()}</span></>}
     {item.kind === 'board' && <><div className="mood-board-cover" data-count={covers.length} aria-hidden="true">
-      {covers.length ? covers.map(cover => <div key={cover.id}><BoardImage item={cover} /></div>) : <BookOpen size={30} strokeWidth={1.15} />}
+      {covers.length ? covers.map(cover => <div key={cover.id}><BoardImage item={cover} lazy={grid} /></div>) : <BookOpen size={30} strokeWidth={1.15} />}
       </div>
       <div className="mood-board-title"><span>{board?.name ?? item.text} · {boardCount}</span><button title="Открыть доску" aria-label="Открыть доску" onClick={open}>↗</button></div></>}
     {item.locked && <span className="mood-tile-lock" aria-label="Закреплено">🔒</span>}
@@ -1076,6 +1075,8 @@ function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, 
 
 function BoardImage({ item, lazy }: { item: BoardItem; lazy?: boolean }) {
   const { crop, source } = item;
+  const desktopImage = lazy ? item.desktopImage : undefined;
+  const thumbnail = useDesktopThumbnail(desktopImage, 'grid');
   const [preview, setPreview] = useState<string>();
   useEffect(() => {
     let live = true;
@@ -1084,5 +1085,6 @@ function BoardImage({ item, lazy }: { item: BoardItem; lazy?: boolean }) {
     }).catch(() => { if (live) setPreview(undefined); });
     return () => { live = false; };
   }, [crop, source, lazy]);
-  return <img draggable={false} loading={lazy ? 'lazy' : undefined} decoding="async" src={(crop && preview) || source} alt={photoCaption(item) || 'Фото'} />;
+  const url = desktopImage ? thumbnail : (crop && preview) || source;
+  return url ? <img draggable={false} loading={lazy ? 'lazy' : undefined} decoding="async" src={url} alt={photoCaption(item) || 'Фото'} /> : null;
 }

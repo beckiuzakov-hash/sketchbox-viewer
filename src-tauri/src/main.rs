@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod thumbnails;
+
 use serde::Serialize;
 use std::{ffi::OsStr, fs, path::Path, time::UNIX_EPOCH};
 use walkdir::WalkDir;
@@ -136,14 +138,17 @@ fn launch_image_path() -> Option<String> {
 }
 
 fn main() {
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
     tauri::Builder::default()
+        .manage(tokio::sync::Semaphore::new(workers))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             scan_image_folder,
-            launch_image_path
+            launch_image_path,
+            thumbnails::get_thumbnail
         ])
         .run(tauri::generate_context!())
         .expect("failed to run SketchBox Viewer");

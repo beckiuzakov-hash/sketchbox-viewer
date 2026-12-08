@@ -1,6 +1,7 @@
 export type MoodboardItemKind = 'photo' | 'note' | 'color' | 'link' | 'board';
 export interface CropRect { x: number; y: number; w: number; h: number }
 export interface PhotoColor { hex: string; lab: [number, number, number]; weight: number }
+export interface DesktopImage { path: string; modified: number }
 export interface BoardItem {
   id: string;
   kind: MoodboardItemKind;
@@ -11,6 +12,7 @@ export interface BoardItem {
   text: string;
   source?: string;
   sourceName?: string;
+  desktopImage?: DesktopImage;
   photoAspect?: number;
   colorPalette?: PhotoColor[];
   favorite?: boolean;

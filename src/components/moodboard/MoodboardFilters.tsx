@@ -19,11 +19,16 @@ const interiorColors = [
   ['#a0a58d', 'Шалфей'], ['#657d8d', 'Серо-голубой'], ['#333432', 'Графит'],
 ] as const;
 
-export function MoodboardFilterMenu({ filters, set, authors, swatches, showDates }: {
+export function MoodboardFilterMenu({ filters, set, authors, swatches, showDates, onColorPanelChange }: {
   filters: PhotoFilters; set: (value: PhotoFilters) => void;
   authors: { id: string; name: string }[]; swatches: string[]; showDates: () => void;
+  onColorPanelChange: (open: boolean) => void;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
+  const colors = useRef<HTMLDetailsElement>(null);
+  function syncColorPanel() {
+    onColorPanelChange(!!menu.current?.open && !!colors.current?.open);
+  }
   useEffect(() => {
     const close = (event: PointerEvent) => {
       if (menu.current?.open && event.target instanceof Node && !menu.current.contains(event.target)) menu.current.open = false;
@@ -38,7 +43,7 @@ export function MoodboardFilterMenu({ filters, set, authors, swatches, showDates
       onClick={() => set({ ...filters, color })} />
   ));
   return <div className="mood-filters">
-    <details ref={menu}>
+    <details ref={menu} onToggle={syncColorPanel}>
       <summary>Фильтр</summary>
       <div className="mood-filter-menu">
         <details>
@@ -49,7 +54,7 @@ export function MoodboardFilterMenu({ filters, set, authors, swatches, showDates
               onClick={() => set({ ...filters, author: author.id })}>{author.name}</button>)}
           </div>
         </details>
-        <details>
+        <details ref={colors} onToggle={syncColorPanel}>
           <summary>Цвета</summary>
           <div className="mood-color-filters" role="group" aria-label="Фильтр по цвету">
             <div className="mood-filter-swatches" aria-label="Интерьерные цвета">

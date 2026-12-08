@@ -35,6 +35,7 @@ export async function readDesktopFolder(path: string, signal: AbortSignal): Prom
       const id = file.path;
       page.items.push({
         id, kind: 'photo', source: convertFileSrc(file.path), sourceName: file.name.slice(0, 180),
+        desktopImage: { path: file.path, modified: file.modifiedAt ?? 0 },
         text: '', x: 0, y: 0, width: 220, height: 165, addedAt: file.modifiedAt ?? undefined,
       });
       if (!folder.depth && selectedPath && (id === selectedPath ||

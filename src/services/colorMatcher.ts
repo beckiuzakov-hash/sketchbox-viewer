@@ -25,6 +25,7 @@ const emptyCluster = () => ({ rgb: [0, 0, 0] as Triple, lab: [0, 0, 0] as Triple
 
 export async function extractPhotoColors(source: string, crop?: CropRect): Promise<PhotoColor[]> {
   const image = new Image();
+  if (/^(?:asset:|https?:\/\/asset\.localhost\/)/.test(source)) image.crossOrigin = 'anonymous';
   image.src = source;
   await image.decode();
   const bounds = crop ?? { x: 0, y: 0, w: 1, h: 1 };
