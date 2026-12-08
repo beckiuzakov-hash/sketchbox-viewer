@@ -4,6 +4,8 @@ import { ArrowLeft, ArrowRight, Minus, Plus } from 'lucide-react';
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
 const fit: View = { x: 0, y: 0, zoom: 1 };
+const DRAG_THRESHOLD = 5;
+const DOUBLE_CLICK_WINDOW = 500;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const midpoint = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -18,7 +20,10 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
   const [hud, setHud] = useState(true);
   const [dragging, setDragging] = useState(false);
   const hideTimer = useRef(0);
+  const closeTimer = useRef(0);
   const pointers = useRef(new Map<number, Point>());
+  const mousePress = useRef<{ origin: Point; moved: boolean; panning: boolean }>();
+  const cleanClickCount = useRef(0);
   const touchStart = useRef<{ point: Point; time: number; zoom: number }>();
   const lastTap = useRef<{ point: Point; time: number }>();
   const hadPinch = useRef(false);
@@ -67,6 +72,17 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     zoomAt(transform.current.zoom * multiplier, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
   }
 
+  function isBackdrop(point: Point) {
+    const photo = image.current;
+    if (!photo?.naturalWidth) return true;
+    const rect = photo.getBoundingClientRect();
+    const ratio = Math.min(rect.width / photo.naturalWidth, rect.height / photo.naturalHeight);
+    const halfWidth = photo.naturalWidth * ratio / 2;
+    const halfHeight = photo.naturalHeight * ratio / 2;
+    return Math.abs(point.x - (rect.left + rect.width / 2)) > halfWidth ||
+      Math.abs(point.y - (rect.top + rect.height / 2)) > halfHeight;
+  }
+
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
@@ -75,6 +91,7 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     observer.observe(element);
     const wheel = (event: WheelEvent) => {
       event.preventDefault();
+      window.clearTimeout(closeTimer.current);
       showHud();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1;
       zoomAt(transform.current.zoom * Math.exp(clamp(-event.deltaY * unit * .0023, -1.5, 1.5)),
@@ -85,12 +102,17 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
       observer.disconnect();
       element.removeEventListener('wheel', wheel);
       window.clearTimeout(hideTimer.current);
+      window.clearTimeout(closeTimer.current);
     };
   }, []);
 
   function start(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || pointers.current.size >= 2) return;
     const point = { x: event.clientX, y: event.clientY };
+    if (event.pointerType === 'mouse') {
+      window.clearTimeout(closeTimer.current);
+      mousePress.current = { origin: point, moved: false, panning: false };
+    }
     if (event.pointerType === 'touch') {
       lastTouch.current = performance.now();
       if (!pointers.current.size) {
@@ -113,19 +135,38 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     if (!previous) return;
     const point = { x: event.clientX, y: event.clientY };
     pointers.current.set(event.pointerId, point);
+    const press = event.pointerType === 'mouse' ? mousePress.current : undefined;
+    if (press && distance(point, press.origin) >= DRAG_THRESHOLD) press.moved = true;
     const other = [...pointers.current.entries()].find(([id]) => id !== event.pointerId)?.[1];
     const current = transform.current;
     if (other) {
       const before = Math.max(1, distance(previous, other));
       zoomAt(current.zoom * distance(point, other) / before, midpoint(previous, other), midpoint(point, other));
     } else if (current.zoom > 1) {
-      apply({ ...current, x: current.x + point.x - previous.x, y: current.y + point.y - previous.y });
+      if (press && !press.panning && distance(point, press.origin) <= DRAG_THRESHOLD) return;
+      const from = press && !press.panning ? press.origin : previous;
+      if (press) press.panning = true;
+      apply({ ...current, x: current.x + point.x - from.x, y: current.y + point.y - from.y });
     }
   }
 
   function finish(event: PointerEvent<HTMLDivElement>, cancelled = false) {
     if (!pointers.current.delete(event.pointerId) || pointers.current.size) return;
     setDragging(false);
+    if (event.pointerType === 'mouse') {
+      const press = mousePress.current;
+      mousePress.current = undefined;
+      const point = { x: event.clientX, y: event.clientY };
+      const clean = !!press && !cancelled && !press.moved &&
+        distance(point, press.origin) < DRAG_THRESHOLD &&
+        !document.elementFromPoint(point.x, point.y)?.closest('.ed-photo-hud');
+      cleanClickCount.current = clean ? cleanClickCount.current + 1 : 0;
+      if (clean && (transform.current.zoom <= 1.02 || isBackdrop(point))) {
+        // Let the browser deliver a double-click before acting on the first release.
+        closeTimer.current = window.setTimeout(close, DOUBLE_CLICK_WINDOW);
+      }
+      return;
+    }
     const start = touchStart.current;
     touchStart.current = undefined;
     if (event.pointerType !== 'touch' || cancelled || !start || hadPinch.current) return;
@@ -150,14 +191,19 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
       onPointerDown={start} onPointerMove={move} onPointerUp={finish}
       onPointerCancel={event => finish(event, true)} onLostPointerCapture={event => finish(event, true)}
       onDoubleClick={event => {
-        if (performance.now() - lastTouch.current > 600) toggleZoom({ x: event.clientX, y: event.clientY });
+        if (performance.now() - lastTouch.current <= 600) return;
+        if (cleanClickCount.current >= 2) {
+          window.clearTimeout(closeTimer.current);
+          toggleZoom({ x: event.clientX, y: event.clientY });
+        }
+        cleanClickCount.current = 0;
       }}>
       {source ? <img ref={image} src={source} alt={name} draggable={false}
         style={{ transform: `translate3d(${view.x}px,${view.y}px,0) scale(${view.zoom})` }} />
         : failed && <p role="alert">Не удалось открыть фото.</p>}
     </div>
     <div className="ed-photo-hud" data-visible={hud} aria-label="Управление полноэкранным просмотром"
-      onPointerMove={showHud} onFocus={showHud}>
+      onPointerDown={() => window.clearTimeout(closeTimer.current)} onPointerMove={showHud} onFocus={showHud}>
       <button type="button" aria-label="Предыдущее фото" disabled={!canStep} onClick={() => step(-1)}><ArrowLeft size={16} /></button>
       <button type="button" aria-label="Уменьшить" disabled={view.zoom <= 1} onClick={() => nudge(1 / 1.25)}><Minus size={15} /></button>
       <output aria-label="Масштаб фото">{Math.round(view.zoom * 100)}%</output>
