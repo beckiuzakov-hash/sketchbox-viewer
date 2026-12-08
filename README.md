@@ -1,69 +1,50 @@
 # SketchBox Viewer
 
-## Windows desktop
+**Ultra-lightweight (3.6 MB) Windows image viewer & tactile reference board.**  
+Built with **Tauri v2 + Rust + React** as a fast, distraction-free alternative to heavy Electron tools and cluttered asset managers.
 
-Install Node.js, the stable Rust MSVC toolchain, Microsoft C++ Build Tools with the
-**Desktop development with C++** workload and a Windows SDK, and the WebView2
-Runtime. See the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+<p align="center">
+  <a href="https://github.com/beckiuzakov-hash/sketchbox-viewer/releases/latest">
+    <img src="https://img.shields.io/badge/Download-Windows_.exe_(3.6_MB)-181817?style=for-the-badge&logo=windows" alt="Download for Windows" />
+  </a>
+</p>
 
-```powershell
-npm ci
-npm run build
-cargo check --manifest-path src-tauri/Cargo.toml --locked
-npm run tauri dev
-```
+[<img width="2560" height="1392" alt="Screenshot 2026-12-08 135331" src="https://github.com/user-attachments/assets/fb38bed3-911a-4aea-a2d2-2b9246dbe40d" />
+<img width="2560" height="1392" alt="Screenshot 2026-12-08 135344" src="https://github.com/user-attachments/assets/44cf7726-2c75-4723-ba75-47f4bdf542c2" />
+<img width="2560" height="1392" alt="Screenshot 2026-12-08 135359" src="https://github.com/user-attachments/assets/9144f117-661c-4cf3-8906-a07b40974ff1" />]
 
-From the desktop app, use **Открыть папку** or drop a folder onto the window.
-The recursive scanner reads JPEG, PNG, WebP and GIF files using the current Windows
-user’s access. It skips unreadable subfolders and directory junctions encountered
-during traversal. The gallery reads image bytes directly through Tauri’s asset protocol.
 
-Use **Настройки → Поверх окон** to pin the window. After installation, choose
-**Open with → SketchBox Viewer** in Explorer for JPG, JPEG, PNG or WebP images.
-Windows lets you set the default app per extension if you want to open those files
-by double-clicking them. The selected image opens in the viewer’s Cover Flow.
+---
 
-## Signed releases and updates
+## Why SketchBox Viewer?
 
-1. Run `npm run tauri -- signer generate -w "${env:USERPROFILE}/.tauri/sketchbox-viewer.key"`
-   in PowerShell and keep the private key and its password backed up securely.
-2. Replace `REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY` in `src-tauri/tauri.conf.json`
-   with the contents of the generated `.key.pub` file. Use the same signing key
-   for subsequent releases so installed copies can verify updates.
-3. In the GitHub repository under **Settings → Secrets and variables → Actions**,
-   set `TAURI_SIGNING_PRIVATE_KEY` to the private key file’s **contents**. Set
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` to its password if one was used.
-4. Commit the public key, push the branch, and push a version tag. The release
-   workflow derives the installer version from the tag and uploads the signed
-   NSIS and MSI installers and `latest.json`. The desktop checks on launch
-   and via **Настройки → Проверить обновления**.
+- **Instant Local Folders:** Open any Windows folder (`Desktop`, `Downloads`, `D:\`) or drag-and-drop folders straight into the window — subfolders appear automatically in the sidebar.
+- **Tactile Cover Flow & Click-Wheel Audio:** Flip through projects and photos smoothly with mouse-wheel snapping and optional subtle mechanical click-wheel sound.
+- **600% Cursor-Anchored Zoom & Pan:** Click any photo for pure fullscreen (`Space` or single click), zoom up to 600%, pan effortlessly, or use pinch-to-zoom and swipe gestures on touchscreens.
+- **Perceptual Color Search (CIELAB $\Delta E$):** Pick any shade and rank photos by true visual color match.
+- **Masonry Grid & Freeform Canvas:** Switch between `2 / 3 / 4` proportion-aware columns and a freeform PureRef-style canvas with Crop (`C`), Auto-Pack (`A`), Favorites (`♥`), and Always-on-Top (`Поверх окон`).
+- **Explorer Integration & Auto-Updates:** Associate `.jpg`, `.jpeg`, `.png`, `.webp` with Windows Explorer and receive signed updates automatically from GitHub Releases.
 
-```powershell
-git tag v0.1.0
-git push origin v0.1.0
-```
+[СЮДА ПЕРЕТАЩИ СКРИНШОТ СЕТКИ МУДБОРДА]
 
-To publish the local repository using an authenticated GitHub CLI account, run
-`gh auth login` if needed, then `gh repo create sketchbox-viewer --public --source=. --push`.
-If you already created the public repository under `beckiuzakov-hash`, use:
+---
 
-```powershell
-git remote add origin https://github.com/beckiuzakov-hash/sketchbox-viewer.git
-git push -u origin HEAD
-```
+## Download & Install (Windows 10 / 11)
 
-If you publish under another account or repository name, update the endpoint in
-`src-tauri/tauri.conf.json` before building the installers. See the
-[Tauri updater guide](https://v2.tauri.app/plugin/updater/).
+1. Go to [**Latest Release**](https://github.com/beckiuzakov-hash/sketchbox-viewer/releases/latest).
+2. Download **`SketchBox Viewer_x64-setup.exe`** (or `.msi`).
+3. Run the installer *(if Windows SmartScreen prompts for a new unsigned app, click **More info → Run anyway**)*.
 
-## Browser
+---
 
-Локальный просмотрщик фотографий и доска референсов.
+## Support the Project
 
-1. Выполните npm install.
-2. Запустите npm run dev и откройте http://127.0.0.1:5174.
-3. В VS Code задача Start SketchBox Viewer запускается при открытии доверенной папки после разрешения автоматических задач.
+SketchBox Viewer is completely free. If it saves you hours of browsing references and organizing folders, you can support future updates (multi-threaded thumbnail caching, raw formats, macOS build):
 
-Карусель проектов, галерея и свободный холст с вложенными досками, локальными папками, заметками с фото и фильтрами. Полноэкранный просмотр поддерживает колесо, панорамирование, клавиатуру и жесты на сенсорном экране.
+- **Boosty / Ko-fi / Telegram:** `[ВСТАВЬ СВОЮ ССЫЛКУ]`
 
-Проекты и фото сохраняются в IndexedDB. Настройки, текущий проект и профиль автора хранятся в localStorage. Имя в шапке меняет автора новых заметок и фото на этом устройстве. Другие устройства используют собственные локальные данные. Папки открываются через showDirectoryPicker в поддерживающих браузерах, а выбор отдельных файлов доступен как запасной вариант. Предпросмотр файлов из папки не импортирует их в проект.
+---
+
+## Русская версия (кратко)
+
+Лёгкий просмотрщик фотографий и мудборд для Windows (**3.6 МБ** на Tauri v2 + Rust): открывает любые папки с диска и по перетаскиванию, показывает подпапки, поддерживает Cover-Flow карусель со звуком щелчка, зум до 600%, поиск по цвету CIELAB, режим «Поверх окон» и автообновление с GitHub.<img width="2560" height="1392" alt="Screenshot 2026-12-08 135433" src="https://github.com/user-attachments/assets/8f12b53c-5188-455f-ae0b-427c77e93031" />
