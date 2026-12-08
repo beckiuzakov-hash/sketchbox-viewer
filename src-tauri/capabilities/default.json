@@ -1,0 +1,13 @@
+{
+  "identifier": "desktop",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-always-on-top",
+    "dialog:allow-open",
+    "updater:default",
+    "process:allow-restart"
+  ]
+}

@@ -30,3 +30,28 @@ fieldset { margin:0; border:0; }
 .viewer-notice .viewer-directory-fallback {
   display:inline-flex; align-items:center; gap:5px; margin-top:6px; text-decoration:underline;
 }
+.viewer-update {
+  position: fixed;
+  z-index: 99;
+  bottom: 16px;
+  left: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  border: 1px solid #dcd2c3;
+  border-radius: 6px;
+  background: #faf6ee;
+  color: #362d24;
+  box-shadow: 0 3px 16px #33231916;
+}
+.viewer-update button {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ed-settings button[aria-pressed="true"] {
+  background: #dfd5c7;
+}

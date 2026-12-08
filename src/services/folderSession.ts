@@ -11,6 +11,7 @@ export type FolderSession = {
   name: string;
   document: MoodboardDocument;
   folders: { id: string; depth: number }[];
+  initialPhotoId?: string;
   release: () => void;
 };
 

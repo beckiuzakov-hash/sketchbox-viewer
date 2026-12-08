@@ -2,3 +2,6 @@ node_modules/
 dist/
 .tmp/
 *.local
+/src-tauri/target/
+/src-tauri/gen/
+*.key

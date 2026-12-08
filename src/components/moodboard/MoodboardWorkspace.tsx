@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, DragEvent, PointerEvent } from 'react';
+import type { CSSProperties, DragEvent, PointerEvent, ReactNode } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Frame, ImagePlus, Link2, Palette, Plus, StickyNote, Users, X, LayoutGrid } from 'lucide-react';
 import { useViewerStore } from '../../store/useViewerStore';
 import { boardPalette, boardPhoto, EMPTY_MOODBOARD, newMoodboardPage, safeBoardLink, uploadBoardPhoto } from '../../services/moodboard';
@@ -28,10 +28,19 @@ const defaultColumns = () => window.innerWidth <= 780 ? 2 : window.innerWidth <=
 const textTarget = (target: EventTarget | null) => target instanceof HTMLElement &&
   !!target.closest('input:not([type=checkbox],[type=range],[type=radio],[type=color]),textarea,select,[contenteditable]');
 
-export function MoodboardWorkspace({ folder, openFolder, closeFolder }: {
+function photoPreview(collection: BoardItem[], index: number): Preview {
+  return { index, photos: collection.map((item, i) => ({
+    name: photoTitle(item, i), itemId: item.id, origin: item.sourceName,
+    source: item.crop ? undefined : item.source,
+    prepare: item.crop ? async () => (await boardPhoto(item.source!, item.crop)).source : undefined,
+  })) };
+}
+
+export function MoodboardWorkspace({ folder, openFolder, closeFolder, desktopSettings }: {
   folder?: FolderSession;
   openFolder: () => void;
   closeFolder: () => void;
+  desktopSettings?: ReactNode;
 }) {
   const projects = useViewerStore(s => s.projects);
   const project = useViewerStore(s => s.projects.find(item => item.id === s.activeId));
@@ -102,7 +111,11 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder }: {
   const [caption, setCaption] = useState('');
   const [error, setError] = useState('');
   const [cropId, setCropId] = useState<string>();
-  const [preview, setPreview] = useState<Preview>();
+  const [preview, setPreview] = useState<Preview | undefined>(() => {
+    if (!folder?.initialPhotoId) return undefined;
+    const index = page.items.findIndex(item => item.id === folder.initialPhotoId);
+    return index < 0 ? undefined : photoPreview(page.items, index);
+  });
   const [targetSet, setTargetSet] = useState('');
   const [offset, setOffset] = useState<Point>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -391,9 +404,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder }: {
   async function viewPhoto(photo = selection.find(item => item.kind === 'photo') ?? visiblePhotos[0]) {
     if (!photo) return;
     const collection = isVisible(photo) ? visiblePhotos : photos;
-    const ordered = collection.map((p, i) => ({ name: photoTitle(p, i), itemId: p.id, origin: p.sourceName,
-      source: p.crop ? undefined : p.source, prepare: p.crop ? async () => (await boardPhoto(p.source!, p.crop)).source : undefined }));
-    setPreview({ photos: ordered, index: Math.max(0, collection.findIndex(i => i.id === photo.id)) });
+    setPreview(photoPreview(collection, Math.max(0, collection.findIndex(item => item.id === photo.id))));
   }
 
   function pointerDown(event: PointerEvent, item?: BoardItem, resize = false) {
@@ -570,7 +581,8 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder }: {
   const itemMap = new Map(moving.map(item => [item.id, item]));
   const pan = gesture.current?.mode === 'pan' && drag ? drag : { x: 0, y: 0 };
   if (indexOpen) return <EditorialIndex entries={entries} style={textures}
-    open={entry => void openCover(entry)} create={() => void createCoverProject()} openFolder={openFolder} current={project?.id} />;
+    open={entry => void openCover(entry)} create={() => void createCoverProject()} openFolder={openFolder} current={project?.id}
+    desktopSettings={desktopSettings} />;
 
   const threads = data.sets.flatMap(root => boardThreads(data, root));
   const selectedPhotos = selection.filter(item => item.kind === 'photo' && !item.locked);
@@ -682,7 +694,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder }: {
         <button type="button" aria-pressed={!masonry} onClick={() => changeLayout(false)}>Холст</button>
       </div>
       <div className="mood-header-actions">
-        <MoodboardSettings background={background} readOnly={readOnly} audio={audio} preferences={preferences} save={savePreferences}
+        <MoodboardSettings background={background} readOnly={readOnly} audio={audio} preferences={preferences} save={savePreferences} desktopSettings={desktopSettings}
           change={next => editPage(board => ({ ...board, background: next }))} />
         {!folder && <span className="viewer-status" aria-live="polite">{saveStatus === 'saved' ? 'Сохранено' : saveStatus === 'saving' ? 'Сохраняем…' : 'Ошибка сохранения'}</span>}
         {!folder && <button type="button" className="ed-header-action" title="Имя автора" onClick={() => {

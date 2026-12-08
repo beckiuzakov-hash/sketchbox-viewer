@@ -1,16 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FolderOpen, X } from 'lucide-react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { useDesktopControls } from './components/DesktopControls';
+import { pickDesktopFolder, readDesktopFolder } from './services/desktopFolder';
 import { startViewer, useViewerStore } from './store/useViewerStore';
 import { directoryFromFiles, droppedDirectory, pickDirectory, readFolder, type FolderSession } from './services/folderSession';
 import './viewer.css';
 import { MoodboardWorkspace } from './components/moodboard/MoodboardWorkspace';
+
+const desktop = isTauri();
 
 function Viewer() {
   const ready = useViewerStore(state => state.ready);
   const activeId = useViewerStore(state => state.activeId);
   const notice = useViewerStore(state => state.notice);
   const notify = useViewerStore(state => state.notify);
+  const desktopControls = useDesktopControls(desktop, notify);
   const [folder, setFolder] = useState<FolderSession>();
   const [fallback, setFallback] = useState(false);
   const directoryInput = useRef<HTMLInputElement | null>(null);
@@ -21,6 +28,21 @@ function Viewer() {
     current.current = next;
     setFolder(next);
   }, []);
+
+  const openDesktopFolder = useCallback(async (path?: string) => {
+    request.current?.abort();
+    const operation = new AbortController();
+    request.current = operation;
+    notify('');
+    try {
+      const selected = path ?? await pickDesktopFolder();
+      if (!selected || operation.signal.aborted) return;
+      const next = await readDesktopFolder(selected, operation.signal);
+      if (!operation.signal.aborted) updateFolder(next);
+    } catch {
+      if (!operation.signal.aborted) notify('Не удалось открыть папку или изображение.');
+    }
+  }, [notify, updateFolder]);
 
   const openFolder = useCallback(async (
     pick: () => Promise<Awaited<ReturnType<typeof pickDirectory>>> | undefined,
@@ -58,6 +80,32 @@ function Viewer() {
   }, [notify, updateFolder]);
 
   useEffect(() => {
+    if (desktop) {
+      let active = true;
+      let unlisten: (() => void) | undefined;
+      let dropped = false;
+      void getCurrentWebview().onDragDropEvent(({ payload }) => {
+        if (active && payload.type === 'drop' && payload.paths[0]) {
+          dropped = true;
+          void openDesktopFolder(payload.paths[0]);
+        }
+      }).then(stop => {
+        if (active) unlisten = stop;
+        else stop();
+      }).catch(() => {
+        if (active) notify('Перетаскивание файлов недоступно.');
+      });
+      void invoke<string | null>('launch_image_path').then(path => {
+        if (active && path && !dropped && !request.current) void openDesktopFolder(path);
+      }).catch(() => {
+        if (active) notify('Не удалось прочитать путь к изображению.');
+      });
+      return () => {
+        active = false;
+        unlisten?.();
+        request.current?.abort();
+      };
+    }
     function dragOver(event: DragEvent) {
       if (!event.dataTransfer?.types.includes('Files')) return;
       event.preventDefault();
@@ -80,7 +128,7 @@ function Viewer() {
       request.current?.abort();
       current.current?.release();
     };
-  }, [openFolder]);
+  }, [notify, openDesktopFolder, openFolder]);
   useEffect(() => {
     void startViewer().catch(() => notify('Хранилище проектов недоступно. Разрешите IndexedDB и обновите страницу.'));
   }, [notify]);
@@ -92,10 +140,12 @@ function Viewer() {
         if (selected) void openFolder(() => Promise.resolve(selected));
       }} />
     {ready ? <MoodboardWorkspace key={folder?.id ?? activeId} folder={folder}
-      openFolder={() => void openFolder(pickDirectory, true)}
+      openFolder={() => void (desktop ? openDesktopFolder() : openFolder(pickDirectory, true))}
+      desktopSettings={desktopControls.settings}
       closeFolder={() => { request.current?.abort(); updateFolder(); }} /> : <main className="viewer-start" aria-live="polite">
       <h1>SketchBox Viewer</h1><p>{notice || 'Открываем проекты…'}</p>
     </main>}
+    {desktopControls.banner}
     {ready && notice && <div className="viewer-notice" role="alert">
       {notice}{fallback && <button type="button" className="viewer-directory-fallback" onClick={() => directoryInput.current?.click()}><FolderOpen size={16} /> Выбрать папку</button>}<button type="button" aria-label="Закрыть уведомление" onClick={() => notify('')}><X size={16} /></button>
     </div>}
