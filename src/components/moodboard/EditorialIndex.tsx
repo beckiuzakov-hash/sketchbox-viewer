@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Plus, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FolderOpen, Plus, X } from 'lucide-react';
 import { tactileTick } from './tactileAudio';
 import { useCoverFlowMotion } from './useCoverFlowMotion';
 import type { CSSProperties, PointerEvent } from 'react';
@@ -13,11 +13,12 @@ export interface CoverEntry {
 
 const number = (n: number) => String(n).padStart(2, '0');
 
-export function EditorialIndex({ entries, style, open, create, current }: {
+export function EditorialIndex({ entries, style, open, create, openFolder, current }: {
   entries: CoverEntry[];
   style: CSSProperties;
   open: (entry: CoverEntry) => void;
   create: () => void;
+  openFolder: () => void;
   current: string | undefined;
 }) {
   const initial = Math.max(0, entries.findIndex(e => e.id === current));
@@ -88,6 +89,7 @@ export function EditorialIndex({ entries, style, open, create, current }: {
     <header className="ed-index-header">
       <strong className="ed-viewer-wordmark">SketchBox Viewer</strong>
       <nav aria-label="Навигация по проектам">
+        <button type="button" onClick={openFolder}><FolderOpen size={15} /> Открыть папку</button>
         <button type="button" className="ed-index-create" aria-label="+ Проект" onClick={create}><Plus size={13} /> Проект</button>
         <button type="button" aria-haspopup="dialog" onClick={showProjectIndex}>Проекты</button>
         <button onClick={() => document.querySelector<HTMLInputElement>('.ed-scrubber input')?.focus()}>Архив</button>
@@ -132,7 +134,10 @@ export function EditorialIndex({ entries, style, open, create, current }: {
       </div> : <p className="ed-cover-caption">Нет доступных проектов</p>}
     </main>
     <footer className="ed-index-footer">
-      <button type="button" aria-haspopup="dialog" className="ed-project-jump" onClick={showProjectIndex}>Проекты и доски</button>
+      <div className="ed-index-quick-actions">
+        <button type="button" className="ed-project-jump" onClick={openFolder}><FolderOpen size={15} /> Открыть папку</button>
+        <button type="button" aria-haspopup="dialog" className="ed-project-jump" onClick={showProjectIndex}>Проекты и доски</button>
+      </div>
       <div className="ed-scrubber">
         <button aria-label="Предыдущий проект" disabled={center === 0} onClick={() => snap(center - 1)}><ArrowLeft size={16} /></button>
         <output>{number(entries.length ? center + 1 : 0)} / {number(entries.length)}</output>

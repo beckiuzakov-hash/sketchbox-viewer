@@ -21,7 +21,7 @@ interface ViewerState {
   notify: (notice: string) => void;
   setProfileName: (name: string) => void;
   openProject: (id: string) => Promise<void>;
-  createProject: (name: string) => Promise<void>;
+  createProject: (name: string, initialDocument?: MoodboardDocument) => Promise<void>;
 }
 
 function readPreference<T>(name: string, fallback: T): T {
@@ -138,10 +138,14 @@ export const useViewerStore = create<ViewerState>((set, get) => ({
     if (!summary || !doc) throw new Error('Проект не найден.');
     activate(summary, doc, projects);
   }),
-  createProject: name => serial(async () => {
+  createProject: (name, initialDocument) => serial(async () => {
     await flushEdits();
     const summary: ProjectSummary = { id: crypto.randomUUID(), name: name.trim().slice(0, 80) || 'Новый проект', updatedAt: Date.now(), photoCount: 0 };
-    const doc = structuredClone(EMPTY_MOODBOARD);
+    const doc = initialDocument ?? structuredClone(EMPTY_MOODBOARD);
+    summary.photoCount = Object.values(doc.boards).reduce((count, board) =>
+      count + board.items.filter(item => item.kind === 'photo').length, 0);
+    const cover = coverPhoto(doc);
+    if (cover) summary.thumbnailDataUrl = await boardPhoto(cover, undefined, 480).then(result => result.source).catch(() => undefined);
     await writeProject(summary, doc);
     activate(summary, doc, ordered([...get().projects, summary]));
   }),

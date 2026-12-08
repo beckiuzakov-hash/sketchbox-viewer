@@ -27,3 +27,6 @@ fieldset { margin:0; border:0; }
   .ed-viewer-wordmark { font-size:16px; }
   .ed-board .mood-header-actions .ed-header-action { max-width:75px; }
 }
+.viewer-notice .viewer-directory-fallback {
+  display:inline-flex; align-items:center; gap:5px; margin-top:6px; text-decoration:underline;
+}

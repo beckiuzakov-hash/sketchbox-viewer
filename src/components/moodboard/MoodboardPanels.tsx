@@ -1,126 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, FolderOpen, Maximize2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Maximize2, X } from 'lucide-react';
 import { useImageUrl } from './useImageUrl';
 import { boardPalette } from '../../services/moodboard';
 import type { BoardItem, CropRect } from '../../types/moodboard';
 import { tactileTick } from './tactileAudio';
 import { keyLabel, type BoardKeys } from './moodboardPreferences';
 import { useCoverFlowMotion } from './useCoverFlowMotion';
-import { photoFilenameTitle } from './photoLayout';
 import { FavoritePhotoButton } from './MoodboardFilters';
 import { PurePhotoViewer } from './PurePhotoViewer';
 
-const LOCAL_IMAGE = 'application/x-sketchbox-local-image';
-
-interface LocalDirectory {
-  name: string;
-  values(): AsyncIterable<LocalDirectory | LocalFile>;
-  kind: 'directory';
-}
-interface LocalFile {
-  name: string;
-  kind: 'file';
-  getFile(): Promise<File>;
-}
-export function pickBoardDirectory() {
-  const picker = (window as Window & { showDirectoryPicker?: () => Promise<LocalDirectory> }).showDirectoryPicker;
-  return picker?.call(window);
-}
 export type BoardPreviewPhoto = { name: string; source?: string; load?: () => Promise<File>; prepare?: () => Promise<string>; itemId?: string; origin?: string };
-const localFiles = new Map<string, File>();
-export function droppedFolderFile(data: DataTransfer) {
-  return localFiles.get(data.getData(LOCAL_IMAGE));
-}
-
-export function LocalFolders({ choose, inspect, close, opening }: {
-  choose: (file: File) => void;
-  inspect: (photos: BoardPreviewPhoto[], index: number) => void;
-  close: () => void;
-  opening?: Promise<LocalDirectory>;
-}) {
-  const [trail, setTrail] = useState<LocalDirectory[]>([]);
-  const [entries, setEntries] = useState<(LocalDirectory | LocalFile)[]>([]);
-  const [files, setFiles] = useState<File[]>([]);
-  const [error, setError] = useState('');
-  const directory = trail[trail.length - 1];
-  const picker = (window as Window & { showDirectoryPicker?: () => Promise<LocalDirectory> }).showDirectoryPicker;
-  useEffect(() => {
-    let active = true;
-    void opening?.then(folder => { if (active) setTrail([folder]); }).catch(error => {
-      if (active && !(error instanceof DOMException && error.name === 'AbortError')) setError('Не удалось открыть папку. Можно выбрать файлы.');
-    });
-    return () => { active = false; };
-  }, [opening]);
-  useEffect(() => {
-    let active = true;
-    setEntries([]);
-    if (directory) void (async () => {
-      const next: (LocalDirectory | LocalFile)[] = [];
-      for await (const entry of directory.values()) {
-        if (entry.kind === 'directory' || /\.(jpg|jpeg|png|webp|avif|gif|bmp)$/i.test(entry.name)) next.push(entry);
-      }
-      next.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
-      if (active) setEntries(next);
-    })().catch(() => { if (active) setError('Не удалось прочитать папку.'); });
-    return () => { active = false; };
-  }, [directory]);
-  const open = async () => {
-    try {
-      setError('');
-      const folder = await pickBoardDirectory();
-      if (folder) setTrail([folder]);
-    } catch (e) {
-      if (!(e instanceof DOMException && e.name === 'AbortError')) setError('Не удалось открыть папку. Можно выбрать файлы.');
-    }
-  };
-  const images = directory ? entries.filter((entry): entry is LocalFile => entry.kind === 'file') : files;
-  return <aside className="mood-library">
-    <header><h2>Локальные папки</h2><button title="Закрыть папки" onClick={close}><X size={17} /></button></header>
-    <div className="mood-library-actions">
-      {picker && <button onClick={() => void open()}><FolderOpen size={15} /> Открыть папку</button>}
-      <label className="mood-button">Выбрать файлы<input type="file" accept="image/*" multiple className="sr-only"
-        onChange={e => { setTrail([]); setFiles([...e.currentTarget.files ?? []]); }} /></label>
-    </div>
-    {error && <p role="alert">{error}</p>}
-    {directory && <div className="mood-path">{trail.length > 1 && <button aria-label="Родительская папка" onClick={() => setTrail(trail.slice(0, -1))}><ArrowLeft size={15} /></button>}{trail.map(e => e.name).join(' / ')}</div>}
-    <div className="mood-folders">{entries.flatMap(entry => entry.kind === 'directory' ? [<button key={entry.name} onClick={() => setTrail([...trail, entry])}><FolderOpen size={15} /> {entry.name}</button>] : [])}</div>
-    <div className="mood-local-grid">
-      {images.map((entry, i) => <LocalThumbnail key={i + entry.name} entry={entry} choose={choose}
-        inspect={() => inspect(images.map(image => ({ name: photoFilenameTitle(image.name) || image.name,
-          load: () => image instanceof File ? Promise.resolve(image) : image.getFile(),
-        })), i)} />)}
-    </div>
-  </aside>;
-}
-
-function LocalThumbnail({ entry, choose, inspect }: { entry: LocalFile | File; choose: (file: File) => void; inspect: () => void }) {
-  const [preview, setPreview] = useState<{ file: File; source: string }>();
-  useEffect(() => {
-    let live = true;
-    let source: string | undefined;
-    const load = entry instanceof File ? Promise.resolve(entry) : entry.getFile();
-    void load.then(file => {
-      if (!live) return;
-      source = URL.createObjectURL(file);
-      setPreview({ file, source });
-    }).catch(() => {});
-    return () => { live = false; if (source) URL.revokeObjectURL(source); };
-  }, [entry]);
-  return <button className="mood-local-thumb" title={entry.name} disabled={!preview}
-    draggable={!!preview} onDragStart={event => {
-      if (!preview) return;
-      const id = crypto.randomUUID();
-      event.dataTransfer.setData(LOCAL_IMAGE, id);
-      event.dataTransfer.effectAllowed = 'copy';
-      localFiles.set(id, preview.file);
-      window.setTimeout(() => localFiles.delete(id), 60000);
-    }}
-    onDoubleClick={() => { if (preview) choose(preview.file); }}
-    onKeyDown={event => { if (event.key === '1') { event.stopPropagation(); inspect(); } }}>
-    {preview && <img src={preview.source} alt="" loading="lazy" decoding="async" />}
-    <span>{entry.name}</span>
-  </button>;
-}
 
 export function CropPhoto({ item, commit, close }: { item: BoardItem; commit: (crop: CropRect | undefined) => void; close: () => void }) {
   const [crop, setCrop] = useState(item.crop);

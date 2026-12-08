@@ -398,3 +398,8 @@
 .ed-marquee { position:fixed; z-index:4; pointer-events:none; background:#ad89612c; border:1px solid #896745; }
 @media(max-width:780px) { .ed-board .ed-chat-tab[data-open=true] { left:min(280px,75vw); } }
 .ed-chat-tab svg { pointer-events:none; }
+
+.ed-index-quick-actions { display:flex; flex-wrap:wrap; gap:4px 12px; }
+.ed-index-quick-actions button { display:inline-flex; align-items:center; gap:5px; }
+.ed-board[data-folder=true] .ed-room-index { max-height:none; border-bottom:0; }
+.ed-board[data-folder=true] .mood-world .mood-photo-frame img { object-fit:contain; }

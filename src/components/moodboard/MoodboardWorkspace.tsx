@@ -4,7 +4,8 @@ import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Frame, ImagePlus, Link2,
 import { useViewerStore } from '../../store/useViewerStore';
 import { boardPalette, boardPhoto, EMPTY_MOODBOARD, newMoodboardPage, safeBoardLink, uploadBoardPhoto } from '../../services/moodboard';
 import type { BoardItem, MoodboardDocument, MoodboardPage } from '../../types/moodboard';
-import { BoardLightbox, CropPhoto, droppedFolderFile, LocalFolders, pickBoardDirectory, type BoardPreviewPhoto } from './MoodboardPanels';
+import type { FolderSession } from '../../services/folderSession';
+import { BoardLightbox, CropPhoto, type BoardPreviewPhoto } from './MoodboardPanels';
 import { MoodboardSettings, DEFAULT_BOARD_BACKGROUND, isDarkBoard } from './BoardBackgroundControl';
 import { keyLabel, useMoodboardPreferences } from './moodboardPreferences';
 import { FavoritePhotoButton, MoodboardDateWheel, MoodboardFilterMenu, photoAuthor, photoDay, type PhotoFilters } from './MoodboardFilters';
@@ -27,15 +28,28 @@ const defaultColumns = () => window.innerWidth <= 780 ? 2 : window.innerWidth <=
 const textTarget = (target: EventTarget | null) => target instanceof HTMLElement &&
   !!target.closest('input:not([type=checkbox],[type=range],[type=radio],[type=color]),textarea,select,[contenteditable]');
 
-export function MoodboardWorkspace() {
+export function MoodboardWorkspace({ folder, openFolder, closeFolder }: {
+  folder?: FolderSession;
+  openFolder: () => void;
+  closeFolder: () => void;
+}) {
   const projects = useViewerStore(s => s.projects);
   const project = useViewerStore(s => s.projects.find(item => item.id === s.activeId));
-  const data = useViewerStore(s => s.moodboard) ?? EMPTY_MOODBOARD;
-  const readOnly = !project;
+  const projectData = useViewerStore(s => s.moodboard) ?? EMPTY_MOODBOARD;
+  const [folderFavorites, setFolderFavorites] = useState<Set<string>>(() => new Set());
+  const [savingFolder, setSavingFolder] = useState(false);
+  const data = useMemo(() => {
+    if (!folder) return projectData;
+    const { sets, boards } = folder.document;
+    return { sets, boards: Object.fromEntries(sets.map(id => [id, {
+      ...boards[id], items: boards[id].items.map(item => folderFavorites.has(item.id) ? { ...item, favorite: true } : item),
+    }])) };
+  }, [folder, folderFavorites, projectData]);
+  const readOnly = !!folder || !project;
   const profile = useViewerStore(s => s.profile);
   const saveStatus = useViewerStore(s => s.saveStatus);
-  const [indexOpen, setIndexOpen] = useState(() => new URLSearchParams(location.search).get('mood') !== 'board');
-  const [masonry, setMasonry] = useState(() => new URLSearchParams(location.search).get('layout') !== 'free');
+  const [indexOpen, setIndexOpen] = useState(() => !folder && new URLSearchParams(location.search).get('mood') !== 'board');
+  const [masonry, setMasonry] = useState(() => !!folder || new URLSearchParams(location.search).get('layout') !== 'free');
   const [columns, setColumns] = useState<2 | 3 | 4>();
   const [responsiveColumns, setResponsiveColumns] = useState(defaultColumns);
   useEffect(() => {
@@ -50,13 +64,16 @@ export function MoodboardWorkspace() {
   const { keys, swapSelection } = preferences;
   const gridColumns = columns ?? responsiveColumns;
   function changeLayout(next: boolean) {
-    const url = new URL(location.href);
-    if (next) url.searchParams.delete('layout'); else url.searchParams.set('layout', 'free');
-    history.replaceState(history.state, '', url);
+    if (!folder) {
+      const url = new URL(location.href);
+      if (next) url.searchParams.delete('layout'); else url.searchParams.set('layout', 'free');
+      history.replaceState(history.state, '', url);
+    }
     setMasonry(next);
     if (next) setTargetSet('');
   }
   const [requestedPath, setPath] = useState(() => {
+    if (folder) return [data.sets[0]];
     const target = new URLSearchParams(location.search).get('board');
     return data.sets.flatMap(root => boardThreads(data, root)).find(thread => thread.id === target)?.path ?? [data.sets[0]];
   });
@@ -74,13 +91,11 @@ export function MoodboardWorkspace() {
   const background = page.background ?? DEFAULT_BOARD_BACKGROUND;
   const boardId = page.id;
   const [selected, setSelected] = useState<string[]>([]);
-  const [chat, setChat] = useState(() => !window.matchMedia('(max-width: 780px)').matches);
+  const [chat, setChat] = useState(() => !!folder || !window.matchMedia('(max-width: 780px)').matches);
   const [chatView, setChatView] = useState<'chat' | 'people'>('chat');
   const [chatFilter, setChatFilter] = useState<string>();
   const [filters, setFilters] = useState<PhotoFilters>({});
   const [dateWheel, setDateWheel] = useState(false);
-  const [drawer, setDrawer] = useState<'files'>();
-  const [openingFolder, setOpeningFolder] = useState<ReturnType<typeof pickBoardDirectory>>();
   const [draft, setDraft] = useState('');
   const [draftPhotoId, setDraftPhotoId] = useState<string>();
   const chatComposer = useRef<HTMLTextAreaElement>(null);
@@ -315,7 +330,8 @@ export function MoodboardWorkspace() {
     setPath(next); select([]); setOffset({ x: 0, y: 0 }); setZoom(1); setDraft(''); setDraftPhotoId(undefined); setError(''); setTargetSet('');
     setChatView('chat'); setChatFilter(undefined); applyFilters({}); setDateWheel(false);
     if (surface.current) surface.current.querySelector('.ed-masonry-scroll')?.scrollTo(0, 0);
-    updateBoardUrl(next[next.length - 1]);
+    setPreview(undefined);
+    if (!folder) updateBoardUrl(next[next.length - 1]);
   }
   function createItem(kind: Exclude<BoardItem['kind'], 'photo'>) {
     let source: string | undefined;
@@ -337,12 +353,6 @@ export function MoodboardWorkspace() {
       ...(item.childId && { [item.childId]: newMoodboardPage(item.childId, item.text) }),
     } }));
     select([item.id], text);
-  }
-  function openLocalFolder() {
-    const opening = pickBoardDirectory();
-    void opening?.catch(() => {});
-    setOpeningFolder(opening);
-    setDrawer('files');
   }
   function addPhotos(sources: { source: Blob | string; name: string }[], point: Point, inChat = false) {
     if (readOnly || !sources.length) return;
@@ -370,8 +380,7 @@ export function MoodboardWorkspace() {
     event.stopPropagation();
     if (readOnly) return;
     const point = inChat ? insertionPoint() : boardPoint(event.clientX, event.clientY);
-    const local = droppedFolderFile(event.dataTransfer);
-    filesToBoard(local ? [local] : [...event.dataTransfer.files], point, inChat);
+    filesToBoard([...event.dataTransfer.files], point, inChat);
   }
   function focus(item: BoardItem) {
     const rect = surface.current!.querySelector('.ed-board-content')!.getBoundingClientRect();
@@ -533,8 +542,8 @@ export function MoodboardWorkspace() {
       const photoId = surface.current?.querySelector('.mood-photo:hover')?.id ??
         (e.target instanceof Element ? e.target.closest('.mood-photo:focus-within')?.id : undefined);
       const targetPhoto = photos.find(photo => 'mood-item-' + photo.id === photoId);
-      if (e.code === keys.inspect || (keys.inspect === 'Digit1' && e.code === 'Numpad1') || (masonry && targetPhoto && e.code === 'Space')) { e.preventDefault(); void viewPhoto(targetPhoto); }
-      if (e.code === keys.favorite && !readOnly && (targetPhoto || one?.kind === 'photo')) {
+      if (e.code === keys.inspect || (keys.inspect === 'Digit1' && e.code === 'Numpad1') || ((masonry || folder) && targetPhoto && e.code === 'Space')) { e.preventDefault(); void viewPhoto(targetPhoto); }
+      if (e.code === keys.favorite && (!readOnly || folder) && (targetPhoto || one?.kind === 'photo')) {
         e.preventDefault(); toggleFavorite((targetPhoto ?? one)!.id); return;
       }
       if (e.code === keys.crop && canCrop) { e.preventDefault(); setCropId(one.id); }
@@ -554,11 +563,14 @@ export function MoodboardWorkspace() {
     return () => { window.removeEventListener('keydown', handle); window.removeEventListener('paste', paste); };
   });
 
-  const moving = visibleItems.map(item => transformed(item, gesture.current, drag));
+  const moving = folder
+    ? visibleItems.map((item, index) => ({ ...item, x: 34 + index % gridColumns * 232,
+      y: 40 + Math.floor(index / gridColumns) * 177 }))
+    : visibleItems.map(item => transformed(item, gesture.current, drag));
   const itemMap = new Map(moving.map(item => [item.id, item]));
   const pan = gesture.current?.mode === 'pan' && drag ? drag : { x: 0, y: 0 };
   if (indexOpen) return <EditorialIndex entries={entries} style={textures}
-    open={entry => void openCover(entry)} create={() => void createCoverProject()} current={project?.id} />;
+    open={entry => void openCover(entry)} create={() => void createCoverProject()} openFolder={openFolder} current={project?.id} />;
 
   const threads = data.sets.flatMap(root => boardThreads(data, root));
   const selectedPhotos = selection.filter(item => item.kind === 'photo' && !item.locked);
@@ -585,10 +597,10 @@ export function MoodboardWorkspace() {
   }
   const repeatedTitles = new Map<string, number>();
   const dropPrompt = page.items.length === 0 && <div className="ed-drop-prompt">
-    <p>{readOnly ? 'На доске пока нет фотографий.' : 'Перетащите фото сюда, вставьте Ctrl+V или откройте локальную папку'}</p>
+    <p>{folder ? 'В этой папке нет изображений.' : readOnly ? 'На доске пока нет фотографий.' : 'Перетащите фото сюда, вставьте Ctrl+V или откройте локальную папку'}</p>
     {!readOnly && <div>
       <button type="button" onClick={() => upload.current?.click()}>+ Загрузить фото</button><span aria-hidden="true">·</span>
-      <button type="button" onClick={openLocalFolder}>Открыть папку с диска</button>
+      <button type="button" onClick={openFolder}>Открыть папку</button>
     </div>}
   </div>;
   const copyInspectToSet = () => {
@@ -599,14 +611,51 @@ export function MoodboardWorkspace() {
       return target ? { ...doc, boards: { ...doc.boards, [target.id]: { ...target, items: appendPhotos(target.items, [copy], { x: 34, y: 40 }) } } } : doc;
     });
   };
+  const selectedToSave = new Set([...folderFavorites, ...selected]);
+  async function saveFolderPhotos() {
+    if (!folder || savingFolder || !selectedToSave.size) return;
+    const name = window.prompt('Название проекта', folder.name)?.trim();
+    if (!name) return;
+    setSavingFolder(true);
+    try {
+      const chosen = data.sets.flatMap(id => data.boards[id].items).filter(item => selectedToSave.has(item.id));
+      const items = await Promise.all(chosen.map(async item => {
+        const file = await fetch(item.source!).then(response => response.blob());
+        const { source, ratio } = await uploadBoardPhoto(file, preferences.optimize);
+        return { ...item, source, width: 220, height: 220 / ratio, photoAspect: ratio, canvasPlaced: true };
+      }));
+      const doc = structuredClone(EMPTY_MOODBOARD);
+      const root = doc.boards[doc.sets[0]];
+      root.items = packBoardPhotos(items, selectedToSave, { x: 34, y: 40 }, 4);
+      await useViewerStore.getState().createProject(name, doc);
+      if (active.current) {
+        updateBoardUrl(root.id, useViewerStore.getState().activeId ?? undefined);
+        closeFolder();
+      }
+      useViewerStore.getState().notify('Фото сохранены в проект.');
+    } catch {
+      useViewerStore.getState().notify('Не удалось сохранить выбранные фото.');
+    } finally {
+      setSavingFolder(false);
+    }
+  }
+
   function toggleFavorite(id: string) {
+    if (folder) {
+      setFolderFavorites(previous => {
+        const next = new Set(previous);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+      });
+      return;
+    }
     editPage(board => ({ ...board, items: board.items.map(item => item.id === id && item.kind === 'photo'
       ? { ...item, favorite: !item.favorite } : item) }));
   }
 
   const tiles = (items: BoardItem[]) => items.map(item => <BoardTile key={item.id} item={item} board={item.childId ? data.boards[item.childId] : undefined}
     isVisible={isVisible} favorite={() => toggleFavorite(item.id)}
-    selected={selected.includes(item.id)} readOnly={readOnly} start={pointerDown}
+    selected={selected.includes(item.id)} readOnly={readOnly} folderPhoto={!!folder} start={pointerDown}
     grid={masonry} swapSelection={swapSelection} select={(toggle, range) => {
       const first = visiblePhotos.findIndex(photo => photo.id === rangeAnchor.current);
       const last = visiblePhotos.indexOf(item);
@@ -619,11 +668,11 @@ export function MoodboardWorkspace() {
     open={() => item.childId && navigate([...path, item.childId])} show={() => void viewPhoto(item)}
     onColor={source => updateItem(item.id, { source, text: source })} />);
 
-  return <div className="mood-workspace ed-board" style={textures}>
+  return <div className="mood-workspace ed-board" data-folder={!!folder} style={textures}>
     <header className="mood-header">
       <nav className="mood-breadcrumbs" aria-label="Путь к доске">
-        <button onClick={() => { updateBoardUrl(); setIndexOpen(true); }} title="К архиву проектов">
-          <ArrowLeft size={16} /><span>{project?.name ?? 'Проект'}</span>
+        <button onClick={() => { updateBoardUrl(); if (folder) closeFolder(); else setIndexOpen(true); }} title="К архиву проектов">
+          <ArrowLeft size={16} /><span>{folder?.name ?? project?.name ?? 'Проект'}</span>
         </button>
         {path.map((id, i) => <span key={id}><ChevronRight size={13} /><button aria-current={i === path.length - 1 ? 'page' : undefined}
           onClick={() => navigate(path.slice(0, i + 1))}>{data.boards[id].name}</button></span>)}
@@ -635,15 +684,15 @@ export function MoodboardWorkspace() {
       <div className="mood-header-actions">
         <MoodboardSettings background={background} readOnly={readOnly} audio={audio} preferences={preferences} save={savePreferences}
           change={next => editPage(board => ({ ...board, background: next }))} />
-        <span className="viewer-status" aria-live="polite">{saveStatus === 'saved' ? 'Сохранено' : saveStatus === 'saving' ? 'Сохраняем…' : 'Ошибка сохранения'}</span>
-        <button type="button" className="ed-header-action" title="Имя автора" onClick={() => {
+        {!folder && <span className="viewer-status" aria-live="polite">{saveStatus === 'saved' ? 'Сохранено' : saveStatus === 'saving' ? 'Сохраняем…' : 'Ошибка сохранения'}</span>}
+        {!folder && <button type="button" className="ed-header-action" title="Имя автора" onClick={() => {
           const name = window.prompt('Имя автора для новых заметок и фото', author);
           if (name) useViewerStore.getState().setProfileName(name);
-        }}><MoodAvatar name={author} color={color} /> {author}</button>
+        }}><MoodAvatar name={author} color={color} /> {author}</button>}
       </div>
     </header>
     <div className="mood-body">
-      <button type="button" className="ed-chat-tab" data-open={chat} title={`Чат · ${keyLabel(keys.chat)}`} aria-label={chat ? 'Свернуть чат' : 'Открыть чат'}
+      <button type="button" className="ed-chat-tab" data-open={chat} title={`${folder ? "Папки" : "Чат"} · ${keyLabel(keys.chat)}`} aria-label={folder ? (chat ? "Свернуть папки" : "Показать папки") : chat ? 'Свернуть чат' : 'Открыть чат'}
         aria-expanded={chat} aria-keyshortcuts={keyLabel(keys.chat)}
         onPointerDown={e => {
           const x = e.clientX, pointerId = e.pointerId;
@@ -667,7 +716,23 @@ export function MoodboardWorkspace() {
         onClick={() => { if (!gripDragged.current) setChat(open => !open); gripDragged.current = false; }}>
         {chat ? <ArrowLeft size={12} /> : <ArrowRight size={12} />}
       </button>
-      {chat && <div className="mood-chat-column">
+      {chat && folder && <div className="mood-chat-column">
+        <aside className="mood-chat ed-charcoal">
+          <div className="ed-room-index-heading">
+            <h2>Папки</h2>
+            <button type="button" onClick={openFolder}>+ Папка</button>
+          </div>
+          <nav className="ed-room-index" aria-label="Папки на диске">
+            {folder.folders.map(({ id, depth }, index) => <button key={id} type="button"
+              aria-current={id === boardId ? 'page' : undefined}
+              data-nested={depth > 1} style={{ '--ed-depth': Math.min(5, depth - 1) } as CSSProperties}
+              onClick={() => navigate([id])}>
+              <span>{String(index + 1).padStart(2, '0')}</span>{data.boards[id].name}
+            </button>)}
+          </nav>
+        </aside>
+      </div>}
+      {chat && !folder && <div className="mood-chat-column">
       <aside className="mood-chat ed-charcoal" onDragOver={e => e.preventDefault()} onDrop={e => dropped(e, true)}>
         <div className="ed-room-index-heading">
           <h2>Доски</h2>
@@ -769,14 +834,15 @@ export function MoodboardWorkspace() {
               </button>}
               <h1 className="ed-grid-title">{page.name} <small>· {page.items.length}</small></h1>
             </div>
-            {!readOnly && <div className="ed-board-tools" role="group" aria-label="Источники">
-              <button type="button" onClick={() => upload.current?.click()}>+ Фото</button>
-              <button type="button" onClick={() => createItem('board')}>+ Доска</button>
-              <button type="button" aria-pressed={drawer === 'files'} onClick={() => {
-                setOpeningFolder(undefined);
-                setDrawer(drawer === 'files' ? undefined : 'files');
-              }}>Папки</button>
-            </div>}
+            <div className="ed-board-tools" role="group" aria-label="Источники">
+              {!readOnly && <>
+                <button type="button" onClick={() => upload.current?.click()}>+ Фото</button>
+                <button type="button" onClick={() => createItem('board')}>+ Доска</button>
+              </>}
+              <button type="button" onClick={openFolder}>Открыть папку</button>
+              {folder && <button type="button" disabled={!selectedToSave.size || savingFolder}
+                onClick={() => void saveFolderPhotos()}>{savingFolder ? 'Сохраняем…' : 'Сохранить в проект'}</button>}
+            </div>
             <div className="ed-grid-options">
               <MoodboardFilterMenu filters={filters} set={next => {
                 if (!next.author) setChatFilter(undefined);
@@ -828,7 +894,7 @@ export function MoodboardWorkspace() {
         {error && <div role="alert" className="mood-alert">{error} <button onClick={() => setError('')} aria-label="Скрыть ошибку"><X size={14} /></button></div>}
         {masonry && <div className="ed-masonry-scroll"
           onPointerDown={e => {
-            if (e.button !== 0 || e.pointerType === 'touch' || readOnly || (e.target instanceof Element && e.target.closest('article,button,input,a'))) return;
+            if (e.button !== 0 || e.pointerType === 'touch' || (readOnly && !folder) || (e.target instanceof Element && e.target.closest('article,button,input,a'))) return;
             marqueeStart.current = { x: e.clientX, y: e.clientY };
             e.currentTarget.setPointerCapture(e.pointerId);
           }}
@@ -889,8 +955,6 @@ export function MoodboardWorkspace() {
         </form>}
         </div>
       </main>
-      {!readOnly && drawer === 'files' && <LocalFolders choose={file => filesToBoard([file], insertionPoint())}
-        inspect={(photos, index) => setPreview({ photos, index })} opening={openingFolder} close={() => { setOpeningFolder(undefined); setDrawer(undefined); }} />}
       {!masonry && !readOnly && <nav className="mood-rail" aria-label="Инструменты холста">
         <div className="mood-rail-group" role="group" aria-label="Создание">
           <Rail label="Заметка" icon={StickyNote} action={() => createItem('note')} />
@@ -909,12 +973,12 @@ export function MoodboardWorkspace() {
       updateItem(cropItem.id, { crop, colorPalette: undefined }); setCropId(undefined);
     }} />}
     {preview && <BoardLightbox {...preview} shortcuts={keys} setIndex={index => setPreview({ ...preview, index })} close={() => setPreview(undefined)}
-      favorite={inspectItem?.favorite} toggleFavorite={!readOnly && inspectItem ? () => toggleFavorite(inspectItem.id) : undefined}
+      favorite={inspectItem?.favorite} toggleFavorite={(!readOnly || folder) && inspectItem ? () => toggleFavorite(inspectItem.id) : undefined}
       crop={!readOnly && inspectItem && !inspectItem.locked ? () => { setPreview(undefined); setCropId(inspectItem.id); } : undefined}
       inSetA={inSetA}
       setName={inspectSet?.name}
       setA={!readOnly && inspectItem && inspectSet ? copyInspectToSet : undefined}
-      discuss={inspectItem ? () => {
+      discuss={!folder && inspectItem ? () => {
         setPreview(undefined); setChat(true); setChatView('chat'); setChatFilter(undefined); focus(inspectItem);
         if (!readOnly) {
           setDraftPhotoId(inspectItem.id);
@@ -936,9 +1000,9 @@ function Rail({ label, icon: Icon, action, disabled, shortcut }: {
   return <button aria-label={label} title={shortcut ? label + ' (' + shortcut + ')' : label} aria-keyshortcuts={shortcut}
     onClick={action} disabled={disabled}><Icon size={18} strokeWidth={1.65} /></button>;
 }
-function BoardTile({ item, board, selected, readOnly, start, open, show, onColor, showAuthor, grid, swapSelection, select, favorite, isVisible }: {
+function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, show, onColor, showAuthor, grid, swapSelection, select, favorite, isVisible }: {
   item: BoardItem; board?: MoodboardPage; selected: boolean; readOnly: boolean; showAuthor: boolean;
-  grid: boolean; swapSelection: boolean; select: (toggle: boolean, range?: boolean) => void;
+  folderPhoto: boolean; grid: boolean; swapSelection: boolean; select: (toggle: boolean, range?: boolean) => void;
   favorite: () => void; isVisible: (item: BoardItem) => boolean;
   start: (e: PointerEvent, item: BoardItem, resize?: boolean) => void; open: () => void; show: () => void; onColor: (value: string) => void;
 }) {
@@ -960,23 +1024,23 @@ function BoardTile({ item, board, selected, readOnly, start, open, show, onColor
     return () => { observer.disconnect(); node.style.gridRowEnd = ''; };
   }, [grid]);
   return <article ref={tile} id={'mood-item-' + item.id} className={'mood-tile mood-' + item.kind} data-selected={selected} data-locked={!!item.locked}
-    style={grid ? undefined : { left: item.x, top: item.y, width: item.width, height: item.height }} tabIndex={grid ? 0 : undefined}
+    style={grid ? undefined : { left: item.x, top: item.y, width: item.width, height: item.height }} tabIndex={grid || folderPhoto ? 0 : undefined}
     aria-label={caption || 'Фото'} onPointerDown={grid ? undefined : e => start(e, item)}
-    onClick={grid ? e => {
+    onClick={grid || folderPhoto ? e => {
       if (e.target instanceof Element && e.target.closest('button,input,a')) return;
       if (item.kind === 'photo' && !e.shiftKey && !e.ctrlKey && !e.metaKey) show();
       else if (item.kind === 'board' && !e.shiftKey && !e.ctrlKey && !e.metaKey) open();
       else select(e.ctrlKey || e.metaKey || e.shiftKey, swapSelection ? e.ctrlKey || e.metaKey : e.shiftKey);
     } : undefined}
-    onKeyDown={grid ? e => {
+    onKeyDown={grid || folderPhoto ? e => {
       if (e.target !== e.currentTarget) return;
       if (e.key === 'Enter') { if (item.kind === 'board') open(); else if (item.kind === 'photo') show(); }
       if (e.code === 'Space' && (item.kind !== 'photo' || e.shiftKey)) { e.preventDefault(); select(e.shiftKey); }
     } : undefined}
-    onDoubleClick={() => item.kind === 'board' ? open() : !grid && item.kind === 'photo' && show()}>
-    {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} /></div>
-      {!readOnly && <FavoritePhotoButton favorite={item.favorite} toggle={favorite} />}
-      {grid && !readOnly && <input type="checkbox" className="ed-photo-check" checked={selected}
+    onDoubleClick={() => item.kind === 'board' ? open() : !grid && !folderPhoto && item.kind === 'photo' && show()}>
+    {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} lazy={folderPhoto} /></div>
+      {(!readOnly || folderPhoto) && <FavoritePhotoButton favorite={item.favorite} toggle={favorite} />}
+      {grid && (!readOnly || folderPhoto) && <input type="checkbox" className="ed-photo-check" checked={selected}
         aria-label="Выбрать фото" onChange={() => select(true)} />}
       {caption && <div className="mood-photo-caption" title={caption}>{caption}</div>}</>}
     {item.kind === 'note' && <p>{item.text}</p>}
