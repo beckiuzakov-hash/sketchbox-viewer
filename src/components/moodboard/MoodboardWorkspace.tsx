@@ -1,0 +1,1007 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, DragEvent, PointerEvent } from 'react';
+import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Frame, ImagePlus, Link2, Palette, Plus, StickyNote, Users, X, LayoutGrid } from 'lucide-react';
+import { useViewerStore } from '../../store/useViewerStore';
+import { boardPalette, boardPhoto, EMPTY_MOODBOARD, newMoodboardPage, safeBoardLink, uploadBoardPhoto } from '../../services/moodboard';
+import type { BoardItem, MoodboardDocument, MoodboardPage } from '../../types/moodboard';
+import { BoardLightbox, CropPhoto, droppedFolderFile, LocalFolders, pickBoardDirectory, type BoardPreviewPhoto } from './MoodboardPanels';
+import { MoodboardSettings, DEFAULT_BOARD_BACKGROUND, isDarkBoard } from './BoardBackgroundControl';
+import { keyLabel, useMoodboardPreferences } from './moodboardPreferences';
+import { FavoritePhotoButton, MoodboardDateWheel, MoodboardFilterMenu, photoAuthor, photoDay, type PhotoFilters } from './MoodboardFilters';
+import { usePhotoColorIndex } from './usePhotoColorIndex';
+import { COLOR_MATCH_THRESHOLD, extractPhotoColors, hexToLab, photoColorScore, representativeColors } from '../../services/colorMatcher';
+import { avatarColor, boardThreads, MoodAvatar, useMoodboardRoster, useSeenMessages } from './MoodboardActivity';
+import { EditorialIndex, type CoverEntry } from './EditorialIndex';
+import { editorialTextures } from './stippleNoise';
+import { useTactileAudio } from './tactileAudio';
+import { packBoardPhotos, photoCaption, photoTitle, readPhotoAspect, unplacedPhotos } from './photoLayout';
+import './moodboard.css';
+import './editorialMoodboard.css';
+
+type Point = { x: number; y: number };
+type Gesture = { id: number; start: Point; mode: 'pan' | 'move' | 'resize'; ids: string[] };
+type Preview = { photos: BoardPreviewPhoto[]; index: number };
+type BoardSnapshot = { doc: MoodboardDocument; path: string[] };
+const uid = () => crypto.randomUUID();
+const defaultColumns = () => window.innerWidth <= 780 ? 2 : window.innerWidth <= 1100 ? 3 : 4;
+const textTarget = (target: EventTarget | null) => target instanceof HTMLElement &&
+  !!target.closest('input:not([type=checkbox],[type=range],[type=radio],[type=color]),textarea,select,[contenteditable]');
+
+export function MoodboardWorkspace() {
+  const projects = useViewerStore(s => s.projects);
+  const project = useViewerStore(s => s.projects.find(item => item.id === s.activeId));
+  const data = useViewerStore(s => s.moodboard) ?? EMPTY_MOODBOARD;
+  const readOnly = !project;
+  const profile = useViewerStore(s => s.profile);
+  const saveStatus = useViewerStore(s => s.saveStatus);
+  const [indexOpen, setIndexOpen] = useState(() => new URLSearchParams(location.search).get('mood') !== 'board');
+  const [masonry, setMasonry] = useState(() => new URLSearchParams(location.search).get('layout') !== 'free');
+  const [columns, setColumns] = useState<2 | 3 | 4>();
+  const [responsiveColumns, setResponsiveColumns] = useState(defaultColumns);
+  useEffect(() => {
+    const resize = () => setResponsiveColumns(defaultColumns());
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  const coverOpening = useRef(false);
+  const textures = useMemo(() => editorialTextures() as CSSProperties, []);
+  const audio = useTactileAudio();
+  const [preferences, savePreferences] = useMoodboardPreferences();
+  const { keys, swapSelection } = preferences;
+  const gridColumns = columns ?? responsiveColumns;
+  function changeLayout(next: boolean) {
+    const url = new URL(location.href);
+    if (next) url.searchParams.delete('layout'); else url.searchParams.set('layout', 'free');
+    history.replaceState(history.state, '', url);
+    setMasonry(next);
+    if (next) setTargetSet('');
+  }
+  const [requestedPath, setPath] = useState(() => {
+    const target = new URLSearchParams(location.search).get('board');
+    return data.sets.flatMap(root => boardThreads(data, root)).find(thread => thread.id === target)?.path ?? [data.sets[0]];
+  });
+  const path = requestedPath.every(id => Object.prototype.hasOwnProperty.call(data.boards, id)) ? requestedPath : [data.sets[0]];
+  const pathRef = useRef(path);
+  const rangeAnchor = useRef<string>();
+  const gripDragged = useRef(false);
+  const marqueeStart = useRef<Point>();
+  const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number }>();
+  const [groupName, setGroupName] = useState<string>();
+  pathRef.current = path;
+  const historyRef = useRef<{ current?: MoodboardDocument; past: BoardSnapshot[]; future: BoardSnapshot[] }>({ past: [], future: [] });
+  const repairedBoards = useRef(new Set<string>());
+  const page = data.boards[path[path.length - 1]];
+  const background = page.background ?? DEFAULT_BOARD_BACKGROUND;
+  const boardId = page.id;
+  const [selected, setSelected] = useState<string[]>([]);
+  const [chat, setChat] = useState(() => !window.matchMedia('(max-width: 780px)').matches);
+  const [chatView, setChatView] = useState<'chat' | 'people'>('chat');
+  const [chatFilter, setChatFilter] = useState<string>();
+  const [filters, setFilters] = useState<PhotoFilters>({});
+  const [dateWheel, setDateWheel] = useState(false);
+  const [drawer, setDrawer] = useState<'files'>();
+  const [openingFolder, setOpeningFolder] = useState<ReturnType<typeof pickBoardDirectory>>();
+  const [draft, setDraft] = useState('');
+  const [draftPhotoId, setDraftPhotoId] = useState<string>();
+  const chatComposer = useRef<HTMLTextAreaElement>(null);
+  const [caption, setCaption] = useState('');
+  const [error, setError] = useState('');
+  const [cropId, setCropId] = useState<string>();
+  const [preview, setPreview] = useState<Preview>();
+  const [targetSet, setTargetSet] = useState('');
+  const [offset, setOffset] = useState<Point>({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [drag, setDrag] = useState<Point>();
+  const surface = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    const body = toolbar?.closest<HTMLElement>('.mood-body');
+    if (!toolbar || !body) return;
+    const sync = () => body.style.setProperty('--ed-toolbar-height', toolbar.offsetHeight + 'px');
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(toolbar);
+    return () => observer.disconnect();
+  }, [indexOpen]);
+  const upload = useRef<HTMLInputElement>(null);
+  const chatUpload = useRef<HTMLInputElement>(null);
+  const gesture = useRef<Gesture>();
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
+  const photos = useMemo(() => page.items.filter(item => item.kind === 'photo'), [page.items]);
+  const indexedPhotos = useMemo(() => [...photos, ...page.items.flatMap(item =>
+    item.childId ? (data.boards[item.childId]?.items ?? []).filter(child => child.kind === 'photo') : [],
+  )], [photos, page.items, data.boards]);
+  const palettes = usePhotoColorIndex(indexedPhotos, !!filters.color);
+  const scores = useMemo(() => {
+    if (!filters.color) return new Map<string, number>();
+    const target = hexToLab(filters.color);
+    return new Map(indexedPhotos.map(photo => [photo.id, photoColorScore(target, palettes.get(photo.id) ?? [])]));
+  }, [filters.color, indexedPhotos, palettes]);
+  const boardSwatches = useMemo(() => [...new Set([
+    ...representativeColors(photos.flatMap(photo => palettes.get(photo.id) ?? [])),
+    ...page.items.flatMap(item => item.kind === 'color' && item.source ? [item.source] : []),
+  ])], [palettes, photos, page.items]);
+  const indexingColors = !!filters.color && photos.some(photo => photo.source && !palettes.has(photo.id));
+  const messageDates = new Map(page.messages.filter(message => message.photoId).map(message => [message.photoId, message.time]));
+  const dayFor = (photo: BoardItem) => {
+    const time = photo.addedAt ?? messageDates.get(photo.id);
+    return time === undefined ? undefined : photoDay(time);
+  };
+  const dates = [...new Set(photos.map(dayFor).filter((day): day is string => !!day))].sort().reverse();
+  const isVisible = (item: BoardItem) => item.kind !== 'photo' || (
+    (!filters.favorite || !!item.favorite) && (!filters.author || photoAuthor(item) === filters.author) &&
+    (!filters.date || dayFor(item) === filters.date) &&
+    (!filters.color || (scores.get(item.id) ?? Infinity) <= COLOR_MATCH_THRESHOLD)
+  );
+  const visibleItems = page.items.filter(isVisible);
+  const visiblePhotos = visibleItems.filter(item => item.kind === 'photo');
+  if (filters.color && masonry) visiblePhotos.sort((a, b) => scores.get(a.id)! - scores.get(b.id)!);
+  const galleryItems = filters.color ? [...visiblePhotos, ...visibleItems.filter(item => item.kind !== 'photo')] : visibleItems;
+  const selection = visibleItems.filter(item => selected.includes(item.id));
+  const one = selection.length === 1 ? selection[0] : undefined;
+  const draftPhoto = photos.find(photo => photo.id === draftPhotoId);
+  const cropItem = photos.find(item => item.id === cropId);
+  const { name: author, id: authorId } = profile;
+  const color = avatarColor(author);
+  const people = useMoodboardRoster({ id: authorId, name: author, color }, data);
+  const filterAuthors = new Map(people.map(person => [person.id, person.name]));
+  for (const photo of photos) {
+    const id = photoAuthor(photo);
+    if (id && !filterAuthors.has(id)) filterAuthors.set(id, photo.author ?? id);
+  }
+  const online = new Set([authorId]);
+  const person = people.find(member => member.id === chatFilter);
+  const messages = page.messages.filter(message => !person ||
+    (message.authorId ? message.authorId === person.id : message.author === person.name));
+  const seen = useSeenMessages(project?.id, authorId, boardId, page.messages.reduce((last, message) => Math.max(last, message.time), 0),
+    !indexOpen && chat && chatView === 'chat' && !person);
+  const canCrop = !readOnly && one?.kind === 'photo' && !one.locked;
+  const canPack = !readOnly && !masonry;
+  const entries = useMemo(() => {
+    const cover = data.boards[data.sets[0]].items.find(item => item.kind === 'photo')?.source;
+    return projects.map((entry): CoverEntry => ({
+      id: entry.id, title: entry.name, image: (entry.id === project?.id ? cover : undefined) || entry.thumbnailDataUrl || undefined,
+      subtitle: entry.photoCount.toLocaleString('ru') + ' фото',
+    }));
+  }, [data, project?.id, projects]);
+  const inspectItem = photos.find(item => item.id === preview?.photos[preview.index]?.itemId);
+  const inspectSet = data.boards['set-a'] ?? data.boards[data.sets[1]];
+  const inSetA = Boolean(inspectItem && (boardId === inspectSet?.id || inspectSet?.items.some(item => item.kind === 'photo' &&
+    item.source === inspectItem.source && JSON.stringify(item.crop) === JSON.stringify(inspectItem.crop))));
+
+  function updateBoardUrl(next?: string, projectId?: string) {
+    const url = new URL(location.href);
+    if (next) {
+      url.searchParams.set('mood', 'board');
+      url.searchParams.set('board', next);
+    } else { url.searchParams.delete('mood'); url.searchParams.delete('board'); }
+    if (projectId) url.searchParams.set('projectId', projectId);
+    history.replaceState(history.state, '', url);
+  }
+  async function openCover(entry: CoverEntry) {
+    if (coverOpening.current) return;
+    if (entry.id === project?.id) {
+      navigate([data.sets[0]]);
+      setIndexOpen(false);
+      return;
+    }
+    coverOpening.current = true;
+    const previous = location.href;
+    try {
+      updateBoardUrl('room', entry.id);
+      await useViewerStore.getState().openProject(entry.id);
+    } catch {
+      history.replaceState(history.state, '', previous);
+      useViewerStore.getState().notify('Не удалось открыть проект.');
+    } finally { coverOpening.current = false; }
+  }
+
+  async function createCoverProject() {
+    if (coverOpening.current) return;
+    const name = window.prompt('Название проекта')?.trim();
+    if (!name) return;
+    coverOpening.current = true;
+    const previous = location.href;
+    try {
+      updateBoardUrl();
+      await useViewerStore.getState().createProject(name);
+      updateBoardUrl(undefined, useViewerStore.getState().activeId ?? undefined);
+    } catch {
+      history.replaceState(history.state, '', previous);
+      useViewerStore.getState().notify('Не удалось создать проект.');
+    } finally { coverOpening.current = false; }
+  }
+
+  function mayEdit() {
+    const state = useViewerStore.getState();
+    return active.current && state.activeId === project?.id && !readOnly;
+  }
+  function historyFor(doc: MoodboardDocument) {
+    const history = historyRef.current;
+    // Replacement project snapshots start a new local history.
+    if (history.current !== doc) {
+      history.current = doc;
+      history.past = [];
+      history.future = [];
+    }
+    return history;
+  }
+  function edit(updater: (doc: MoodboardDocument) => MoodboardDocument) {
+    if (!mayEdit()) return;
+    const doc = useViewerStore.getState().moodboard ?? EMPTY_MOODBOARD;
+    const next = updater(doc);
+    if (next === doc) return;
+    const history = historyFor(doc);
+    history.past.push({ doc, path: pathRef.current });
+    if (history.past.length > 100) history.past.shift();
+    history.future = [];
+    history.current = next;
+    useViewerStore.setState({ moodboard: next });
+  }
+  function restoreHistory(redo: boolean) {
+    if (!mayEdit()) return;
+    const doc = useViewerStore.getState().moodboard ?? EMPTY_MOODBOARD;
+    const history = historyFor(doc);
+    const snapshot = (redo ? history.future : history.past).pop();
+    if (!snapshot) return;
+    (redo ? history.past : history.future).push({ doc, path: pathRef.current });
+    history.current = snapshot.doc;
+    useViewerStore.setState({ moodboard: snapshot.doc });
+    setPreview(undefined); setCropId(undefined); setTargetSet('');
+    const next = snapshot.path.every(id => snapshot.doc.boards[id]) ? snapshot.path : [snapshot.doc.sets[0]];
+    if (next.join('/') !== pathRef.current.join('/')) navigate(next);
+    else select([]);
+  }
+  function editPage(updater: (page: MoodboardPage) => MoodboardPage) {
+    edit(doc => {
+      const previous = doc.boards[boardId];
+      if (!previous) return doc;
+      const next = updater(previous);
+      return next === previous ? doc : { ...doc, boards: { ...doc.boards, [boardId]: next } };
+    });
+  }
+  function updateItem(itemId: string, patch: Partial<BoardItem>) {
+    editPage(board => ({ ...board, items: board.items.map(item => item.id === itemId ? { ...item, ...patch } : item) }));
+  }
+  function boardPoint(clientX: number, clientY: number) {
+    const rect = surface.current!.querySelector('.ed-board-content')!.getBoundingClientRect();
+    return { x: (clientX - rect.left - offset.x) / zoom, y: (clientY - rect.top - offset.y) / zoom };
+  }
+  function insertionPoint() {
+    const rect = surface.current!.querySelector('.ed-board-content')!.getBoundingClientRect();
+    return boardPoint(rect.left + rect.width * .30, rect.top + rect.height * .29);
+  }
+  function select(ids: string[], text = '') { setSelected(ids); setCaption(text); }
+  function applyFilters(next: PhotoFilters) {
+    setFilters(next);
+    rangeAnchor.current = undefined;
+    select([]);
+  }
+  function canvasColumns(count: number) {
+    const width = (surface.current?.clientWidth ?? 950) / zoom;
+    return Math.max(1, Math.min(4, Math.ceil(Math.sqrt(count)), Math.floor((width - 36) / 232)));
+  }
+  function layoutOrigin(items: BoardItem[], fallback: Point) {
+    const images = items.filter(item => item.kind === 'photo');
+    return images.length ? { x: Math.min(...images.map(item => item.x)), y: Math.min(...images.map(item => item.y)) } : fallback;
+  }
+  function appendPhotos(items: BoardItem[], added: BoardItem[], point: Point) {
+    const count = items.filter(item => item.kind === 'photo').length + added.length;
+    return packBoardPhotos([...items, ...added], new Set(added.map(item => item.id)), layoutOrigin(items, point), canvasColumns(count));
+  }
+  useEffect(() => {
+    if (indexOpen || masonry || readOnly || repairedBoards.current.has(boardId)) return;
+    const candidates = unplacedPhotos(page.items);
+    if (!candidates.length) return;
+    let active = true;
+    void Promise.all(candidates.map(async item => [item.id, await readPhotoAspect(item)] as const)).then(measurements => {
+      if (!active) return;
+      const ratios = new Map(measurements);
+      editPage(board => {
+        const pending = unplacedPhotos(board.items).filter(item => ratios.has(item.id));
+        if (!pending.length) return board;
+        repairedBoards.current.add(boardId);
+        const items = board.items.map(item => ratios.has(item.id) ? { ...item, photoAspect: ratios.get(item.id) } : item);
+        return { ...board, items: packBoardPhotos(items, new Set(pending.map(item => item.id)),
+          layoutOrigin(pending, { x: 32, y: 40 }), canvasColumns(pending.length)) };
+      });
+    });
+    return () => { active = false; };
+  }, [boardId, indexOpen, masonry, page.items, readOnly]);
+  function navigate(next: string[]) {
+    rangeAnchor.current = undefined;
+    setPath(next); select([]); setOffset({ x: 0, y: 0 }); setZoom(1); setDraft(''); setDraftPhotoId(undefined); setError(''); setTargetSet('');
+    setChatView('chat'); setChatFilter(undefined); applyFilters({}); setDateWheel(false);
+    if (surface.current) surface.current.querySelector('.ed-masonry-scroll')?.scrollTo(0, 0);
+    updateBoardUrl(next[next.length - 1]);
+  }
+  function createItem(kind: Exclude<BoardItem['kind'], 'photo'>) {
+    let source: string | undefined;
+    let text = kind === 'note' ? 'Новая заметка' : '';
+    if (kind === 'board') {
+      text = window.prompt('Название доски', 'Новая доска')?.trim().slice(0, 80) ?? '';
+      if (!text) return;
+    }
+    if (kind === 'link') {
+      const value = window.prompt('Адрес ссылки');
+      source = value ? safeBoardLink(value) : undefined;
+      if (!source) { if (value) setError('Введите корректную ссылку http или https.'); return; }
+      text = new URL(source).hostname;
+    }
+    if (kind === 'color') { source = '#B89878'; text = source; }
+    const item: BoardItem = { id: uid(), kind, ...insertionPoint(), width: 216, height: 146, text, source, childId: kind === 'board' ? uid() : undefined, author, authorId, authorColor: color };
+    edit(doc => ({ ...doc, boards: { ...doc.boards,
+      [boardId]: { ...doc.boards[boardId], items: [...doc.boards[boardId].items, item] },
+      ...(item.childId && { [item.childId]: newMoodboardPage(item.childId, item.text) }),
+    } }));
+    select([item.id], text);
+  }
+  function openLocalFolder() {
+    const opening = pickBoardDirectory();
+    void opening?.catch(() => {});
+    setOpeningFolder(opening);
+    setDrawer('files');
+  }
+  function addPhotos(sources: { source: Blob | string; name: string }[], point: Point, inChat = false) {
+    if (readOnly || !sources.length) return;
+    const message = inChat ? draftPhoto ? '' : draft : undefined;
+    if (inChat && !draftPhoto) setDraft('');
+    const addedAt = Date.now();
+    void Promise.all(sources.map(async (file): Promise<BoardItem> => {
+      const { source, ratio } = await uploadBoardPhoto(file.source, preferences.optimize);
+      const colorPalette = await extractPhotoColors(source).catch(() => undefined);
+      return { id: uid(), kind: 'photo', x: point.x, y: point.y, width: 220,
+        height: 220 / ratio, source, sourceName: file.name.slice(0, 180), photoAspect: ratio,
+        text: '', author, authorId, authorColor: color, addedAt, colorPalette };
+    })).then(items => {
+      editPage(board => ({ ...board, items: appendPhotos(board.items, items, masonry ? { x: 34, y: 40 } : point), messages: message === undefined ? board.messages : [
+        ...board.messages, ...items.map((item, i) => ({ id: uid(), author, authorId, color, text: i === 0 ? message : '', time: Date.now(), photoId: item.id })),
+      ] }));
+      select(items.map(i => i.id), items[0]?.text);
+    }).catch(() => { if (message) setDraft(current => current || message); setError('Не удалось прочитать фото.'); });
+  }
+  function filesToBoard(files: File[], point: Point, inChat = false) {
+    addPhotos(files.filter(f => !f.type || f.type.startsWith('image/')).map(file => ({ source: file, name: file.name.replace(/\.[^.]+$/, '') })), point, inChat);
+  }
+  function dropped(event: DragEvent, inChat: boolean) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (readOnly) return;
+    const point = inChat ? insertionPoint() : boardPoint(event.clientX, event.clientY);
+    const local = droppedFolderFile(event.dataTransfer);
+    filesToBoard(local ? [local] : [...event.dataTransfer.files], point, inChat);
+  }
+  function focus(item: BoardItem) {
+    const rect = surface.current!.querySelector('.ed-board-content')!.getBoundingClientRect();
+    setOffset({ x: rect.width / 2 - (item.x + item.width / 2) * zoom, y: rect.height / 2 - (item.y + item.height / 2) * zoom });
+    select([item.id], photoCaption(item));
+    if (masonry) requestAnimationFrame(() => document.getElementById('mood-item-' + item.id)?.scrollIntoView({ block: 'nearest' }));
+  }
+  async function viewPhoto(photo = selection.find(item => item.kind === 'photo') ?? visiblePhotos[0]) {
+    if (!photo) return;
+    const collection = isVisible(photo) ? visiblePhotos : photos;
+    const ordered = collection.map((p, i) => ({ name: photoTitle(p, i), itemId: p.id, origin: p.sourceName,
+      source: p.crop ? undefined : p.source, prepare: p.crop ? async () => (await boardPhoto(p.source!, p.crop)).source : undefined }));
+    setPreview({ photos: ordered, index: Math.max(0, collection.findIndex(i => i.id === photo.id)) });
+  }
+
+  function pointerDown(event: PointerEvent, item?: BoardItem, resize = false) {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (!resize && event.target instanceof Element && event.target.closest('input,button,textarea,select,a,form,summary,[data-board-background],.mood-filters')) return;
+    if (item) event.stopPropagation();
+    if (item && event.button === 0) {
+      const next = event.shiftKey ? selected.includes(item.id) ? selected.filter(i => i !== item.id) : [...selected, item.id]
+        : selected.includes(item.id) ? selected : [item.id];
+      select(next, photoCaption(item));
+      if (readOnly || item.locked || !next.includes(item.id)) return;
+      const ids = resize ? [item.id] : page.items.filter(i => next.includes(i.id) && !i.locked).map(i => i.id);
+      gesture.current = { id: event.pointerId, start: { x: event.clientX, y: event.clientY }, mode: resize ? 'resize' : 'move', ids };
+    } else {
+      if (!event.shiftKey) select([]);
+      gesture.current = { id: event.pointerId, start: { x: event.clientX, y: event.clientY }, mode: 'pan', ids: [] };
+    }
+  }
+  function delta(event: PointerEvent, operation: Gesture): Point {
+    return { x: (event.clientX - operation.start.x) / zoom, y: (event.clientY - operation.start.y) / zoom };
+  }
+  function pointerMove(event: PointerEvent) {
+    const operation = gesture.current;
+    if (!operation || operation.id !== event.pointerId) return;
+    const d = delta(event, operation);
+    if (!drag && Math.hypot(d.x, d.y) * zoom < 4) return;
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag(d);
+  }
+  function transformed(item: BoardItem, operation: Gesture | undefined, d?: Point) {
+    if (!d || !operation?.ids.includes(item.id) || item.locked) return item;
+    if (operation.mode === 'resize') return { ...item, width: Math.max(90, item.width + d.x), height: Math.max(65, item.height + d.y) };
+    return { ...item, x: item.x + d.x, y: item.y + d.y };
+  }
+  function finish(event: PointerEvent, canceled = false) {
+    const operation = gesture.current;
+    if (!operation || operation.id !== event.pointerId) return;
+    if (drag && !canceled) {
+      const d = delta(event, operation);
+      if (operation.mode === 'pan') setOffset({ x: offset.x + d.x * zoom, y: offset.y + d.y * zoom });
+      else editPage(board => ({ ...board, items: board.items.map(item => {
+        const next = transformed(item, operation, d);
+        return next !== item && item.kind === 'photo' ? { ...next, canvasPlaced: true } : next;
+      }) }));
+    }
+    gesture.current = undefined;
+    setDrag(undefined);
+  }
+  function pack() {
+    if (readOnly) return;
+    const selectedPhotos = selection.filter(item => item.kind === 'photo');
+    const picked = (selectedPhotos.length >= 2 ? selectedPhotos : visiblePhotos).filter(item => !item.locked);
+    if (!picked.length) return;
+    if (masonry) {
+      const selectedIds = new Set(picked.map(item => item.id));
+      editPage(board => {
+        const first = board.items.findIndex(item => selectedIds.has(item.id));
+        return { ...board, items: [...board.items.slice(0, first), ...picked,
+          ...board.items.slice(first).filter(item => !selectedIds.has(item.id))] };
+      });
+      return;
+    }
+    void Promise.all(picked.map(async item => [item.id, await readPhotoAspect(item)] as const)).then(measurements => {
+      const ratios = new Map(measurements);
+      editPage(board => {
+        const targets = board.items.filter(item => !item.locked && ratios.has(item.id));
+        const items = board.items.map(item => ratios.has(item.id) ? { ...item, photoAspect: ratios.get(item.id) } : item);
+        return { ...board, items: packBoardPhotos(items, new Set(targets.map(item => item.id)),
+          layoutOrigin(targets, { x: 34, y: 40 }), canvasColumns(targets.length)) };
+      });
+    });
+  }
+  function changeDepth(front: boolean) {
+    editPage(board => {
+      const picked = board.items.filter(i => selected.includes(i.id));
+      const rest = board.items.filter(i => !selected.includes(i.id));
+      return { ...board, items: front ? [...rest, ...picked] : [...picked, ...rest] };
+    });
+  }
+  function transfer(move: boolean) {
+    const ids = new Set(selection.filter(i => i.kind === 'photo' && (!move || !i.locked)).map(i => i.id));
+    if (!ids.size || targetSet === boardId) return;
+    edit(doc => {
+      const target = doc.boards[targetSet], origin = doc.boards[boardId];
+      if (!target || !origin) return doc;
+      const copies = origin.items.filter(i => ids.has(i.id)).map(i => ({ ...i, id: uid() }));
+      return { ...doc, boards: { ...doc.boards, [targetSet]: { ...target, items: appendPhotos(target.items, copies, { x: 34, y: 40 }) },
+        ...(move && { [boardId]: withoutItems(origin, ids) }) } };
+    });
+    if (move) select([]);
+    setTargetSet('');
+  }
+  function deleteSelected() {
+    const ids = new Set(selection.filter(i => !i.locked).map(i => i.id));
+    if (selection.some(i => ids.has(i.id) && i.childId) && !window.confirm('Удалить выбранные доски вместе с карточками и чатом?')) return;
+    edit(doc => {
+      const board = doc.boards[boardId];
+      const boards = { ...doc.boards, [boardId]: withoutItems(board, ids) };
+      const pending = board.items.flatMap(i => ids.has(i.id) && i.childId ? [i.childId] : []);
+      while (pending.length) {
+        const child = pending.pop()!;
+        pending.push(...boards[child].items.flatMap(i => i.childId ? [i.childId] : []));
+        delete boards[child];
+      }
+      return { ...doc, boards };
+    });
+    select([]);
+  }
+  function extract() {
+    if (one?.kind !== 'photo') return;
+    void boardPalette(one).then(colors => editPage(board => ({
+      ...board, items: [...board.items, ...colors.map((source, i): BoardItem => ({
+        id: uid(), kind: 'color', source, text: source, x: one.x + i * 93, y: one.y + one.height + 42, width: 88, height: 78, author, authorId, authorColor: color,
+      }))],
+    }))).catch(() => setError('Не удалось извлечь палитру.'));
+  }
+  function rename() {
+    if (!one || caption === photoCaption(one)) return;
+    if (!one.childId) { updateItem(one.id, { text: caption.trim(), ...(one.kind === 'photo' && { customCaption: true }) }); return; }
+    if (!caption.trim()) { setCaption(one.text); return; }
+    edit(doc => ({ ...doc, boards: { ...doc.boards,
+      [boardId]: { ...doc.boards[boardId], items: doc.boards[boardId].items.map(i => i.id === one.id ? { ...i, text: caption.trim() } : i) },
+      [one.childId!]: { ...doc.boards[one.childId!], name: caption.trim() },
+    } }));
+  }
+  useEffect(() => {
+    if (indexOpen) return;
+    const handle = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || textTarget(e.target) || document.querySelector('dialog[open], [data-board-settings][open]')) return;
+      const undoKey = e.code === keys.undo;
+      const redoKey = e.code === keys.redo;
+      if (!readOnly && !cropItem && !e.altKey && (e.ctrlKey || e.metaKey) && (undoKey || redoKey)) {
+        e.preventDefault();
+        restoreHistory(redoKey || e.shiftKey);
+        return;
+      }
+      if (preview) return;
+      if (e.key === 'Escape' && cropItem) { setCropId(undefined); return; }
+      if (cropItem) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.code === keys.chat && !e.shiftKey && (keys.chat !== 'Tab' || e.target === document.body || e.target === surface.current)) {
+        e.preventDefault();
+        setChat(open => !open);
+        return;
+      }
+      const photoId = surface.current?.querySelector('.mood-photo:hover')?.id ??
+        (e.target instanceof Element ? e.target.closest('.mood-photo:focus-within')?.id : undefined);
+      const targetPhoto = photos.find(photo => 'mood-item-' + photo.id === photoId);
+      if (e.code === keys.inspect || (keys.inspect === 'Digit1' && e.code === 'Numpad1') || (masonry && targetPhoto && e.code === 'Space')) { e.preventDefault(); void viewPhoto(targetPhoto); }
+      if (e.code === keys.favorite && !readOnly && (targetPhoto || one?.kind === 'photo')) {
+        e.preventDefault(); toggleFavorite((targetPhoto ?? one)!.id); return;
+      }
+      if (e.code === keys.crop && canCrop) { e.preventDefault(); setCropId(one.id); }
+      if (e.code === keys.pack && canPack) { e.preventDefault(); pack(); }
+      if (e.key === 'Escape') { select([]); setTargetSet(''); }
+      if (e.key === 'Delete' && selection.length && !readOnly) { e.preventDefault(); deleteSelected(); }
+    };
+    const paste = (e: ClipboardEvent) => {
+      if (readOnly || preview || cropItem || document.querySelector('dialog[open], [data-board-settings][open]')) return;
+      const files = [...e.clipboardData?.files ?? []].filter(file => file.type.startsWith('image/'));
+      if (!files.length) return;
+      e.preventDefault();
+      filesToBoard(files, insertionPoint(), e.target instanceof HTMLElement && !!e.target.closest('.mood-chat'));
+    };
+    window.addEventListener('keydown', handle);
+    window.addEventListener('paste', paste);
+    return () => { window.removeEventListener('keydown', handle); window.removeEventListener('paste', paste); };
+  });
+
+  const moving = visibleItems.map(item => transformed(item, gesture.current, drag));
+  const itemMap = new Map(moving.map(item => [item.id, item]));
+  const pan = gesture.current?.mode === 'pan' && drag ? drag : { x: 0, y: 0 };
+  if (indexOpen) return <EditorialIndex entries={entries} style={textures}
+    open={entry => void openCover(entry)} create={() => void createCoverProject()} current={project?.id} />;
+
+  const threads = data.sets.flatMap(root => boardThreads(data, root));
+  const selectedPhotos = selection.filter(item => item.kind === 'photo' && !item.locked);
+  const subBoards = boardThreads(data, path[0]).filter(thread => thread.depth && thread.id !== boardId);
+  function groupPhotos(name?: string, destination?: string) {
+    const ids = new Set(selectedPhotos.map(item => item.id));
+    const targetId = destination ?? uid();
+    edit(doc => {
+      const origin = doc.boards[boardId];
+      const target = destination ? doc.boards[destination] : newMoodboardPage(targetId, name!);
+      if (!origin || !target || targetId === boardId) return doc;
+      const photos = origin.items.filter(item => ids.has(item.id) && !item.locked);
+      if (!photos.length) return doc;
+      const moved = new Set(photos.map(item => item.id));
+      const next = withoutItems(origin, moved);
+      if (!destination) next.items.push({ id: uid(), kind: 'board', childId: targetId, text: name!, x: photos[0].x, y: photos[0].y, width: 216, height: 146 });
+      return { ...doc, boards: { ...doc.boards, [boardId]: next, [targetId]: {
+        ...target, items: appendPhotos(target.items, photos, { x: 34, y: 40 }),
+        arrows: [...target.arrows, ...origin.arrows.filter(arrow => moved.has(arrow.from) && moved.has(arrow.to))],
+      } } };
+    });
+    setGroupName(undefined);
+    select([]);
+  }
+  const repeatedTitles = new Map<string, number>();
+  const dropPrompt = page.items.length === 0 && <div className="ed-drop-prompt">
+    <p>{readOnly ? 'На доске пока нет фотографий.' : 'Перетащите фото сюда, вставьте Ctrl+V или откройте локальную папку'}</p>
+    {!readOnly && <div>
+      <button type="button" onClick={() => upload.current?.click()}>+ Загрузить фото</button><span aria-hidden="true">·</span>
+      <button type="button" onClick={openLocalFolder}>Открыть папку с диска</button>
+    </div>}
+  </div>;
+  const copyInspectToSet = () => {
+    if (!inspectItem || !inspectSet || inSetA) return;
+    const copy = { ...inspectItem, id: uid() };
+    edit(doc => {
+      const target = doc.boards[inspectSet.id];
+      return target ? { ...doc, boards: { ...doc.boards, [target.id]: { ...target, items: appendPhotos(target.items, [copy], { x: 34, y: 40 }) } } } : doc;
+    });
+  };
+  function toggleFavorite(id: string) {
+    editPage(board => ({ ...board, items: board.items.map(item => item.id === id && item.kind === 'photo'
+      ? { ...item, favorite: !item.favorite } : item) }));
+  }
+
+  const tiles = (items: BoardItem[]) => items.map(item => <BoardTile key={item.id} item={item} board={item.childId ? data.boards[item.childId] : undefined}
+    isVisible={isVisible} favorite={() => toggleFavorite(item.id)}
+    selected={selected.includes(item.id)} readOnly={readOnly} start={pointerDown}
+    grid={masonry} swapSelection={swapSelection} select={(toggle, range) => {
+      const first = visiblePhotos.findIndex(photo => photo.id === rangeAnchor.current);
+      const last = visiblePhotos.indexOf(item);
+      const next = range && first >= 0 && last >= 0 ? visiblePhotos.slice(Math.min(first, last), Math.max(first, last) + 1).map(photo => photo.id)
+        : toggle ? selected.includes(item.id) ? selected.filter(id => id !== item.id) : [...selected, item.id] : [item.id];
+      if (!range || first < 0) rangeAnchor.current = item.id;
+      select(next, photoCaption(item));
+    }}
+    showAuthor={item.authorId ? item.authorId !== authorId : !!item.author && item.author !== author}
+    open={() => item.childId && navigate([...path, item.childId])} show={() => void viewPhoto(item)}
+    onColor={source => updateItem(item.id, { source, text: source })} />);
+
+  return <div className="mood-workspace ed-board" style={textures}>
+    <header className="mood-header">
+      <nav className="mood-breadcrumbs" aria-label="Путь к доске">
+        <button onClick={() => { updateBoardUrl(); setIndexOpen(true); }} title="К архиву проектов">
+          <ArrowLeft size={16} /><span>{project?.name ?? 'Проект'}</span>
+        </button>
+        {path.map((id, i) => <span key={id}><ChevronRight size={13} /><button aria-current={i === path.length - 1 ? 'page' : undefined}
+          onClick={() => navigate(path.slice(0, i + 1))}>{data.boards[id].name}</button></span>)}
+      </nav>
+      <div className="ed-view-switch" role="group" aria-label="Режим доски">
+        <button type="button" aria-pressed={masonry} onClick={() => changeLayout(true)}>Сетка</button>
+        <button type="button" aria-pressed={!masonry} onClick={() => changeLayout(false)}>Холст</button>
+      </div>
+      <div className="mood-header-actions">
+        <MoodboardSettings background={background} readOnly={readOnly} audio={audio} preferences={preferences} save={savePreferences}
+          change={next => editPage(board => ({ ...board, background: next }))} />
+        <span className="viewer-status" aria-live="polite">{saveStatus === 'saved' ? 'Сохранено' : saveStatus === 'saving' ? 'Сохраняем…' : 'Ошибка сохранения'}</span>
+        <button type="button" className="ed-header-action" title="Имя автора" onClick={() => {
+          const name = window.prompt('Имя автора для новых заметок и фото', author);
+          if (name) useViewerStore.getState().setProfileName(name);
+        }}><MoodAvatar name={author} color={color} /> {author}</button>
+      </div>
+    </header>
+    <div className="mood-body">
+      <button type="button" className="ed-chat-tab" data-open={chat} title={`Чат · ${keyLabel(keys.chat)}`} aria-label={chat ? 'Свернуть чат' : 'Открыть чат'}
+        aria-expanded={chat} aria-keyshortcuts={keyLabel(keys.chat)}
+        onPointerDown={e => {
+          const x = e.clientX, pointerId = e.pointerId;
+          gripDragged.current = false;
+          function move(event: globalThis.PointerEvent) {
+            if (event.pointerId !== pointerId) return;
+            const delta = event.clientX - x;
+            if (Math.abs(delta) >= 16) { gripDragged.current = true; setChat(delta > 0); }
+          }
+          function finish(event: globalThis.PointerEvent) {
+            if (event.pointerId !== pointerId) return;
+            if (event.type === 'pointerup') move(event);
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', finish);
+            window.removeEventListener('pointercancel', finish);
+          }
+          window.addEventListener('pointermove', move);
+          window.addEventListener('pointerup', finish);
+          window.addEventListener('pointercancel', finish);
+        }}
+        onClick={() => { if (!gripDragged.current) setChat(open => !open); gripDragged.current = false; }}>
+        {chat ? <ArrowLeft size={12} /> : <ArrowRight size={12} />}
+      </button>
+      {chat && <div className="mood-chat-column">
+      <aside className="mood-chat ed-charcoal" onDragOver={e => e.preventDefault()} onDrop={e => dropped(e, true)}>
+        <div className="ed-room-index-heading">
+          <h2>Доски</h2>
+          {!readOnly && <button type="button" aria-label="Добавить доску" title="Добавить доску"
+            onClick={() => createItem('board')}><Plus size={16} /></button>}
+        </div>
+        <nav className="ed-room-index" aria-label="Доски проекта">
+          {threads.map((thread, i) => {
+            const titleKey = thread.title.trim().toLocaleLowerCase('ru');
+            const occurrence = (repeatedTitles.get(titleKey) ?? 0) + 1;
+            repeatedTitles.set(titleKey, occurrence);
+            const unread = data.boards[thread.id].messages.filter(message => message.time > (seen[thread.id] ?? 0) &&
+              (message.authorId ? message.authorId !== authorId : message.author !== author)).length;
+            return <button key={thread.id} type="button" aria-current={thread.id === boardId ? 'page' : undefined}
+              data-nested={thread.depth > 0} style={{ '--ed-depth': Math.min(thread.depth, 5) } as CSSProperties}
+              onClick={() => navigate(thread.path)}>
+              <span>{String(i + 1).padStart(2, '0')}</span>{thread.title}{occurrence > 1 ? ` (${occurrence})` : ''}
+              {!!unread && <small aria-label={`Непрочитанные: ${unread}`}>{unread}</small>}
+            </button>;
+          })}
+        </nav>
+        <header><h2>Заметки команды</h2><div className="ed-chat-actions">
+          <button type="button" aria-label="Участники" title="Участники" aria-pressed={chatView === 'people'}
+            onClick={() => setChatView(chatView === 'people' ? 'chat' : 'people')}><Users size={15} /></button>
+        </div></header>
+        <div className="mood-thread">
+          <button onClick={() => navigate([path[0]])}>{path.length > 1 ? '← Общий чат' : 'Общий чат'}</button>
+          {path.length > 1 && <strong>Доска: {page.name}</strong>}
+        </div>
+        {chatView === 'people' && <div className="mood-chat-list" aria-label="Фильтр по участникам">
+          <button type="button" onClick={() => { setChatFilter(undefined); applyFilters({ ...filters, author: undefined }); setChatView('chat'); }}>Все участники</button>
+          {people.map(member => <button key={member.id} type="button" onClick={() => {
+            setChatFilter(member.id); applyFilters({ ...filters, author: member.id }); setChatView('chat');
+          }}>
+            <MoodAvatar {...member} online={online.has(member.id)} showStatus /><span>{member.name}</span>
+          </button>)}
+        </div>}
+        {chatView === 'chat' && <div className="mood-messages">
+          {person && <div className="mood-member-filter"><span>{person.name}</span><button aria-label="Снять фильтр" onClick={() => {
+            setChatFilter(undefined); applyFilters({ ...filters, author: undefined });
+          }}><X size={14} /></button></div>}
+          {messages.map(m => {
+            const photo = photos.find(i => i.id === m.photoId);
+            return <article key={m.id}><MoodAvatar name={m.author} color={m.color} /><div className="mood-message-content">
+              <div className="mood-message-meta"><button type="button" className="mood-author-filter" onClick={() => applyFilters({
+                ...filters, author: photoAuthor(m) === filters.author ? undefined : photoAuthor(m),
+              })}>{m.author}</button>
+              <time>{new Date(m.time).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}</time></div>
+              {m.text && <p>{m.text}</p>}
+              {photo && <button type="button" className="mood-message-photo" aria-label="Открыть фото из чата" onClick={() => void viewPhoto(photo)}>
+                <BoardImage item={photo} lazy />
+              </button>}</div>
+            </article>;
+          })}
+          {!messages.length && <p className="mood-muted">{person ? 'В этой ветке пока нет сообщений участника.' : 'Здесь будут сообщения этой доски.'}</p>}
+        </div>}
+        {!readOnly && chatView === 'chat' && <form onSubmit={e => {
+          e.preventDefault();
+          const caption = draft.trim();
+          if (!caption && !draftPhoto) return;
+          editPage(board => ({ ...board, messages: [...board.messages, {
+            id: uid(), author, authorId, color, text: caption, time: Date.now(), photoId: draftPhoto?.id,
+          }] }));
+          setDraft('');
+          setDraftPhotoId(undefined);
+        }}>
+          {draftPhoto && <div className="mood-draft-photo" aria-label="Прикреплённое фото">
+            <BoardImage item={draftPhoto} />
+            <span>Фото к сообщению</span>
+            <button type="button" aria-label="Убрать фото из сообщения" onClick={() => {
+              setDraftPhotoId(undefined);
+              chatComposer.current?.focus();
+            }}><X size={15} /></button>
+          </div>}
+          <textarea ref={chatComposer} aria-label="Сообщение" placeholder="Сообщение команде" maxLength={3000} rows={2} value={draft} onChange={e => setDraft(e.target.value)} />
+          <div><button type="button" title="Прикрепить фото к сообщению" onClick={() => chatUpload.current?.click()}><ImagePlus size={16} /></button>
+            <button className="mood-primary" disabled={!draft.trim() && !draftPhoto}>Отправить</button></div>
+        </form>}
+      </aside></div>}
+      <main className="mood-canvas ed-paper" ref={surface} tabIndex={0} aria-label="Холст мудборда" data-masonry={masonry}
+        style={{ '--mood-board-color': background.color } as CSSProperties}
+        data-custom-background={!!page.background} data-dots={background.dots} data-dark={isDarkBoard(background.color)}
+        onPointerDown={masonry ? undefined : e => pointerDown(e)} onPointerMove={masonry ? undefined : pointerMove}
+        onPointerUp={masonry ? undefined : e => finish(e)} onPointerCancel={masonry ? undefined : e => finish(e, true)}
+        onDragOver={e => { if (!readOnly) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+        onDrop={e => dropped(e, false)}
+        onWheel={masonry ? undefined : e => {
+          if (textTarget(e.target) || (e.target instanceof Element && e.target.closest('[data-board-background],.mood-filters,.mood-date-wheel')) || gesture.current) return;
+          const next = Math.max(.22, Math.min(3, zoom * Math.exp(-e.deltaY * .0012)));
+          const pos = boardPoint(e.clientX, e.clientY);
+          setOffset({ x: offset.x + pos.x * (zoom - next), y: offset.y + pos.y * (zoom - next) });
+          setZoom(next);
+        }}>
+        <header className="ed-workspace-header" ref={toolbarRef}>
+          <div className="ed-grid-heading">
+            <div className="ed-board-heading">
+              {path.length > 1 && <button type="button" className="ed-board-back" onClick={() => navigate(path.slice(0, -1))}>
+                <ArrowLeft size={15} /> Назад
+              </button>}
+              <h1 className="ed-grid-title">{page.name} <small>· {page.items.length}</small></h1>
+            </div>
+            {!readOnly && <div className="ed-board-tools" role="group" aria-label="Источники">
+              <button type="button" onClick={() => upload.current?.click()}>+ Фото</button>
+              <button type="button" onClick={() => createItem('board')}>+ Доска</button>
+              <button type="button" aria-pressed={drawer === 'files'} onClick={() => {
+                setOpeningFolder(undefined);
+                setDrawer(drawer === 'files' ? undefined : 'files');
+              }}>Папки</button>
+            </div>}
+            <div className="ed-grid-options">
+              <MoodboardFilterMenu filters={filters} set={next => {
+                if (!next.author) setChatFilter(undefined);
+                applyFilters(next);
+              }} authors={[...filterAuthors].map(([id, name]) => ({ id, name }))}
+                swatches={boardSwatches} showDates={() => setDateWheel(open => !open)} />
+              {masonry ? <div className="ed-columns" role="group" aria-label="Колонки сетки">
+                {([2, 3, 4] as const).map(count => <button key={count} type="button" aria-label={`${count} колонки`}
+                  aria-pressed={gridColumns === count} onClick={() => setColumns(count)}>{count}</button>)}
+              </div> : <button className="mood-zoom" onClick={() => { setZoom(1); setOffset({ x: 0, y: 0 }); }} title="Сбросить масштаб и положение">{Math.round(zoom * 100)}%</button>}
+            </div>
+          </div>
+        </header>
+        <div className="ed-board-content">
+        <div className="mood-canvas-toolbar" hidden={!selection.length}>
+          {!readOnly && selection.length > 0 && <>
+            {!!selectedPhotos.length && <>
+              <button onClick={() => setGroupName('')}>Объединить в доску</button>
+              <select aria-label="В существующую доску" value="" disabled={!subBoards.length}
+                onChange={e => { if (e.currentTarget.value) groupPhotos(undefined, e.currentTarget.value); }}>
+                <option value="">В существующую доску</option>
+                {subBoards.map(board => <option key={board.id} value={board.id}>{board.path.map(id => data.boards[id].name).slice(1).join(' / ')}</option>)}
+              </select>
+              {groupName !== undefined && <form onSubmit={e => { e.preventDefault(); if (groupName.trim()) groupPhotos(groupName.trim()); }}>
+                <input autoFocus placeholder="Название доски" aria-label="Название новой доски" maxLength={80} value={groupName} onChange={e => setGroupName(e.target.value)} />
+                <button>Создать</button><button type="button" onClick={() => setGroupName(undefined)}>Отмена</button>
+              </form>}
+            </>}
+            {!masonry && <>
+              {one?.kind === 'photo' && <button onClick={extract}>Извлечь цвета</button>}
+              <button onClick={() => {
+                const lock = selection.some(i => !i.locked);
+                editPage(board => ({ ...board, items: board.items.map(i => selected.includes(i.id) ? { ...i, locked: lock } : i) }));
+              }}>{selection.some(i => !i.locked) ? 'Закрепить' : 'Открепить'}</button>
+              <button onClick={() => changeDepth(true)}>На передний план</button><button onClick={() => changeDepth(false)}>На задний план</button>
+              {selection.length === 2 && <button onClick={() => editPage(board => ({ ...board, arrows: [...board.arrows, { from: selected[0], to: selected[1] }] }))}>Соединить стрелкой</button>}
+              {selection.some(i => i.kind === 'photo') && data.sets.some(id => id !== boardId) &&
+                <button onClick={() => setTargetSet(targetSet ? '' : data.sets.find(id => id !== boardId && id !== data.sets[0]) ?? data.sets[0])}>В комплект</button>}
+            </>}
+            <button disabled={selection.every(i => i.locked)} onClick={deleteSelected}>Удалить</button>
+            <button onClick={() => { setGroupName(undefined); select([]); }}>Снять выделение</button>
+          </>}
+          {!masonry && !!targetSet && selection.length > 0 && <div className="mood-transfer">
+            <select aria-label="Целевой комплект" value={targetSet} onChange={e => setTargetSet(e.target.value)}>
+              {data.sets.filter(i => i !== boardId).map(i => <option value={i} key={i}>{data.boards[i].name}</option>)}
+            </select><button onClick={() => transfer(false)}>Копировать</button><button onClick={() => transfer(true)}>Переместить</button>
+          </div>}
+        </div>
+        {error && <div role="alert" className="mood-alert">{error} <button onClick={() => setError('')} aria-label="Скрыть ошибку"><X size={14} /></button></div>}
+        {masonry && <div className="ed-masonry-scroll"
+          onPointerDown={e => {
+            if (e.button !== 0 || e.pointerType === 'touch' || readOnly || (e.target instanceof Element && e.target.closest('article,button,input,a'))) return;
+            marqueeStart.current = { x: e.clientX, y: e.clientY };
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={e => {
+            const origin = marqueeStart.current;
+            if (!origin || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) < 4) return;
+            setMarquee({ left: Math.min(origin.x, e.clientX), top: Math.min(origin.y, e.clientY),
+              width: Math.abs(e.clientX - origin.x), height: Math.abs(e.clientY - origin.y) });
+          }}
+          onPointerUp={e => {
+            const origin = marqueeStart.current;
+            if (!origin) return;
+            marqueeStart.current = undefined;
+            const left = Math.min(origin.x, e.clientX), right = Math.max(origin.x, e.clientX);
+            const top = Math.min(origin.y, e.clientY), bottom = Math.max(origin.y, e.clientY);
+            const ids = right - left + bottom - top < 4 ? [] : [...e.currentTarget.querySelectorAll('.mood-photo')].filter(node => {
+              const rect = node.getBoundingClientRect();
+              return rect.left < right && rect.right > left && rect.top < bottom && rect.bottom > top;
+            }).map(node => node.id.slice('mood-item-'.length));
+            rangeAnchor.current = ids[ids.length - 1];
+            select(ids);
+            setMarquee(undefined);
+          }}
+          onPointerCancel={() => { marqueeStart.current = undefined; setMarquee(undefined); }}>
+          {marquee && <div className="ed-marquee" style={marquee} />}
+          {dropPrompt}
+          {page.items.some(item => item.kind === 'color') && <div className="ed-palette-strip" aria-label="Цвета доски">
+            {tiles(page.items.filter(item => item.kind === 'color'))}
+          </div>}
+          <div className="ed-masonry" style={columns ? { '--ed-grid-columns': columns } as CSSProperties : undefined}>
+            {tiles(galleryItems.filter(item => item.kind !== 'color'))}
+          </div>
+        </div>}
+        {dateWheel && <MoodboardDateWheel dates={dates} chosen={filters.date} set={date => applyFilters({ ...filters, date })}
+          close={() => setDateWheel(false)} />}
+        {indexingColors ? <p className="mood-filter-empty" role="status">Анализируем цвета фото…</p>
+          : !!photos.length && !visiblePhotos.length && <p className="mood-filter-empty">Нет фото по выбранным фильтрам</p>}
+        {!masonry && dropPrompt && <div className="ed-canvas-drop">{dropPrompt}</div>}
+        {!masonry && <div className="mood-world" style={{ transform: `translate(${offset.x + pan.x * zoom}px,${offset.y + pan.y * zoom}px) scale(${zoom})` }}>
+          <svg className="mood-arrows" aria-hidden><defs><marker id="mood-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="currentColor" /></marker></defs>
+            {page.arrows.map(({ from, to }, i) => {
+              const a = itemMap.get(from), b = itemMap.get(to);
+              if (!a || !b) return null;
+              const dx = b.x + b.width / 2 - a.x - a.width / 2, dy = b.y + b.height / 2 - a.y - a.height / 2;
+              const distance = (item: BoardItem) => 1 / Math.max(Math.abs(dx) / (item.width / 2), Math.abs(dy) / (item.height / 2), .001);
+              return <line key={i} x1={a.x + a.width / 2 + dx * distance(a)} y1={a.y + a.height / 2 + dy * distance(a)}
+                x2={b.x + b.width / 2 - dx * distance(b)} y2={b.y + b.height / 2 - dy * distance(b)} stroke="currentColor" markerEnd="url(#mood-arrow)" />;
+            })}
+          </svg>
+          {tiles(moving)}
+        </div>}
+        {!readOnly && one && <form className="mood-caption" onSubmit={e => { e.preventDefault(); e.currentTarget.querySelector<HTMLElement>('input,textarea')?.blur(); }}>
+          <label>{one.kind === 'note' ? 'Заметка' : one.kind === 'board' ? 'Название доски' : 'Подпись'}
+            {one.kind === 'note'
+              ? <textarea key={one.id} value={caption} rows={2} maxLength={3000} onChange={e => setCaption(e.target.value)} onBlur={rename} />
+              : <input key={one.id} value={caption} maxLength={120} onChange={e => setCaption(e.target.value)} onBlur={rename}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }} />}</label>
+        </form>}
+        </div>
+      </main>
+      {!readOnly && drawer === 'files' && <LocalFolders choose={file => filesToBoard([file], insertionPoint())}
+        inspect={(photos, index) => setPreview({ photos, index })} opening={openingFolder} close={() => { setOpeningFolder(undefined); setDrawer(undefined); }} />}
+      {!masonry && !readOnly && <nav className="mood-rail" aria-label="Инструменты холста">
+        <div className="mood-rail-group" role="group" aria-label="Создание">
+          <Rail label="Заметка" icon={StickyNote} action={() => createItem('note')} />
+          <Rail label="Ссылка" icon={Link2} action={() => createItem('link')} />
+          <Rail label="Цвет" icon={Palette} action={() => createItem('color')} />
+        </div>
+        <div className="mood-rail-group" role="group" aria-label="Редактирование">
+          <Rail label="Кроп" shortcut={keyLabel(keys.crop)} icon={Frame} disabled={!canCrop} action={() => setCropId(one?.id)} />
+          <Rail label="Выровнять" shortcut={keyLabel(keys.pack)} icon={LayoutGrid} disabled={!canPack} action={pack} />
+        </div>
+      </nav>}
+    </div>
+    <input ref={upload} type="file" accept="image/*" multiple hidden onChange={e => { filesToBoard([...e.target.files ?? []], insertionPoint()); e.target.value = ''; }} />
+    <input ref={chatUpload} type="file" accept="image/*" multiple hidden onChange={e => { filesToBoard([...e.target.files ?? []], insertionPoint(), true); e.target.value = ''; }} />
+    {cropItem && <CropPhoto key={cropItem.id} item={cropItem} close={() => setCropId(undefined)} commit={crop => {
+      updateItem(cropItem.id, { crop, colorPalette: undefined }); setCropId(undefined);
+    }} />}
+    {preview && <BoardLightbox {...preview} shortcuts={keys} setIndex={index => setPreview({ ...preview, index })} close={() => setPreview(undefined)}
+      favorite={inspectItem?.favorite} toggleFavorite={!readOnly && inspectItem ? () => toggleFavorite(inspectItem.id) : undefined}
+      crop={!readOnly && inspectItem && !inspectItem.locked ? () => { setPreview(undefined); setCropId(inspectItem.id); } : undefined}
+      inSetA={inSetA}
+      setName={inspectSet?.name}
+      setA={!readOnly && inspectItem && inspectSet ? copyInspectToSet : undefined}
+      discuss={inspectItem ? () => {
+        setPreview(undefined); setChat(true); setChatView('chat'); setChatFilter(undefined); focus(inspectItem);
+        if (!readOnly) {
+          setDraftPhotoId(inspectItem.id);
+          requestAnimationFrame(() => chatComposer.current?.focus());
+        }
+      } : undefined} />}
+  </div>;
+}
+
+function withoutItems(board: MoodboardPage, ids: Set<string>): MoodboardPage {
+  return { ...board, items: board.items.filter(i => !ids.has(i.id)),
+    arrows: board.arrows.filter(a => !ids.has(a.from) && !ids.has(a.to)),
+    messages: board.messages.map(m => m.photoId && ids.has(m.photoId) ? { ...m, photoId: undefined } : m)
+      .filter(m => m.photoId || m.text.trim()) };
+}
+function Rail({ label, icon: Icon, action, disabled, shortcut }: {
+  label: string; icon: typeof Plus; action: () => void; disabled?: boolean; shortcut?: string;
+}) {
+  return <button aria-label={label} title={shortcut ? label + ' (' + shortcut + ')' : label} aria-keyshortcuts={shortcut}
+    onClick={action} disabled={disabled}><Icon size={18} strokeWidth={1.65} /></button>;
+}
+function BoardTile({ item, board, selected, readOnly, start, open, show, onColor, showAuthor, grid, swapSelection, select, favorite, isVisible }: {
+  item: BoardItem; board?: MoodboardPage; selected: boolean; readOnly: boolean; showAuthor: boolean;
+  grid: boolean; swapSelection: boolean; select: (toggle: boolean, range?: boolean) => void;
+  favorite: () => void; isVisible: (item: BoardItem) => boolean;
+  start: (e: PointerEvent, item: BoardItem, resize?: boolean) => void; open: () => void; show: () => void; onColor: (value: string) => void;
+}) {
+  const boardPhotos = board?.items.filter(i => i.kind === 'photo') ?? [];
+  const covers = boardPhotos.filter(isVisible).slice(0, grid ? 4 : 1);
+  const boardCount = boardPhotos.length
+    ? boardPhotos.length + ' фото'
+    : String(board?.items.length ?? 0);
+  const caption = photoCaption(item);
+  const tile = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const node = tile.current;
+    if (!grid || !node) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const span = 'span ' + Math.ceil(entry.contentRect.height + 8);
+      if (node.style.gridRowEnd !== span) node.style.gridRowEnd = span;
+    });
+    observer.observe(node);
+    return () => { observer.disconnect(); node.style.gridRowEnd = ''; };
+  }, [grid]);
+  return <article ref={tile} id={'mood-item-' + item.id} className={'mood-tile mood-' + item.kind} data-selected={selected} data-locked={!!item.locked}
+    style={grid ? undefined : { left: item.x, top: item.y, width: item.width, height: item.height }} tabIndex={grid ? 0 : undefined}
+    aria-label={caption || 'Фото'} onPointerDown={grid ? undefined : e => start(e, item)}
+    onClick={grid ? e => {
+      if (e.target instanceof Element && e.target.closest('button,input,a')) return;
+      if (item.kind === 'photo' && !e.shiftKey && !e.ctrlKey && !e.metaKey) show();
+      else if (item.kind === 'board' && !e.shiftKey && !e.ctrlKey && !e.metaKey) open();
+      else select(e.ctrlKey || e.metaKey || e.shiftKey, swapSelection ? e.ctrlKey || e.metaKey : e.shiftKey);
+    } : undefined}
+    onKeyDown={grid ? e => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === 'Enter') { if (item.kind === 'board') open(); else if (item.kind === 'photo') show(); }
+      if (e.code === 'Space' && (item.kind !== 'photo' || e.shiftKey)) { e.preventDefault(); select(e.shiftKey); }
+    } : undefined}
+    onDoubleClick={() => item.kind === 'board' ? open() : !grid && item.kind === 'photo' && show()}>
+    {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} /></div>
+      {!readOnly && <FavoritePhotoButton favorite={item.favorite} toggle={favorite} />}
+      {grid && !readOnly && <input type="checkbox" className="ed-photo-check" checked={selected}
+        aria-label="Выбрать фото" onChange={() => select(true)} />}
+      {caption && <div className="mood-photo-caption" title={caption}>{caption}</div>}</>}
+    {item.kind === 'note' && <p>{item.text}</p>}
+    {item.kind === 'link' && <><Link2 size={17} /><a href={safeBoardLink(item.source ?? '')} target="_blank" rel="noreferrer">{item.text || item.source} ↗</a></>}
+    {item.kind === 'color' && <><div className="mood-color-fill" style={{ background: item.source }} />{!readOnly && <input type="color" aria-label="Цвет карточки" value={item.source}
+      onChange={e => onColor(e.target.value)} />}<span>{item.source?.toUpperCase()}</span></>}
+    {item.kind === 'board' && <><div className="mood-board-cover" data-count={covers.length} aria-hidden="true">
+      {covers.length ? covers.map(cover => <div key={cover.id}><BoardImage item={cover} /></div>) : <BookOpen size={30} strokeWidth={1.15} />}
+      </div>
+      <div className="mood-board-title"><span>{board?.name ?? item.text} · {boardCount}</span><button title="Открыть доску" aria-label="Открыть доску" onClick={open}>↗</button></div></>}
+    {item.locked && <span className="mood-tile-lock" aria-label="Закреплено">🔒</span>}
+    {showAuthor && item.author && <div className="mood-tile-avatar"><MoodAvatar name={item.author} color={item.authorColor} /></div>}
+    {selected && !item.locked && !readOnly && !grid && <button className="mood-resize" aria-label="Изменить размер" onPointerDown={e => start(e, item, true)} />}
+  </article>;
+}
+
+function BoardImage({ item, lazy }: { item: BoardItem; lazy?: boolean }) {
+  const { crop, source } = item;
+  const [preview, setPreview] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    if (crop && source) void boardPhoto(source, crop, lazy ? 320 : 768).then(result => {
+      if (live) setPreview(result.source);
+    }).catch(() => { if (live) setPreview(undefined); });
+    return () => { live = false; };
+  }, [crop, source, lazy]);
+  return <img draggable={false} loading={lazy ? 'lazy' : undefined} decoding="async" src={(crop && preview) || source} alt={photoCaption(item) || 'Фото'} />;
+}
