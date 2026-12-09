@@ -6,21 +6,68 @@ export const gridLayoutModes = ['contain', 'masonry', 'cover'] as const;
 export const gridCoverRatios = { '4:5': 4 / 5, '1:1': 1, '3:2': 3 / 2 } as const;
 export type GridLayoutMode = typeof gridLayoutModes[number];
 export type GridCoverRatio = keyof typeof gridCoverRatios;
+export const visualProfiles = ['economy', 'balanced', 'maximum'] as const;
+type VisualProfile = typeof visualProfiles[number];
+export type VisualPreferences = {
+  profile: VisualProfile | 'custom';
+  rendering: VisualProfile;
+  clearing: boolean;
+  intensity: number;
+  sensitivity: number;
+  fieldSize: number;
+  membrane: boolean;
+  airDissolve: boolean;
+  noir: boolean;
+};
+
+export function visualPreset(profile: VisualProfile): VisualPreferences {
+  const enabled = profile !== 'economy';
+  return { profile, rendering: profile, clearing: enabled, intensity: 100, sensitivity: 100, fieldSize: 100,
+    membrane: enabled, airDissolve: enabled, noir: enabled };
+}
+
+function loadVisualPreferences(value: unknown): VisualPreferences {
+  const fallback = visualPreset('maximum');
+  if (!value || typeof value !== 'object') return fallback;
+  const stored = value as Partial<VisualPreferences>;
+  if (stored.profile !== 'custom') {
+    return stored.profile && visualProfiles.includes(stored.profile) ? visualPreset(stored.profile) : fallback;
+  }
+  const rendering = stored.rendering && visualProfiles.includes(stored.rendering) ? stored.rendering : fallback.rendering;
+  const base = visualPreset(rendering);
+  const toggle = (value: unknown, fallback: boolean) => typeof value === 'boolean' ? value : fallback;
+  const percent = (value: unknown, min: number, max: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : 100;
+  return {
+    ...base, profile: 'custom',
+    clearing: toggle(stored.clearing, base.clearing),
+    intensity: percent(stored.intensity, 0, 100),
+    sensitivity: percent(stored.sensitivity, 25, 200),
+    fieldSize: percent(stored.fieldSize, 50, 200),
+    membrane: toggle(stored.membrane, base.membrane),
+    airDissolve: toggle(stored.airDissolve, base.airDissolve),
+    noir: toggle(stored.noir, base.noir),
+  };
+}
+
 export type BoardPreferences = {
   keys: BoardKeys;
   optimize: boolean;
   swapSelection: boolean;
+  confirmSingleTrash: boolean;
   gridLayoutMode: GridLayoutMode;
   gridCoverRatio: GridCoverRatio;
+  visual: VisualPreferences;
 };
 const storageKey = 'sketchbox.moodboard.preferences';
-const defaults: BoardPreferences = { keys: defaultKeys, optimize: true, swapSelection: false, gridLayoutMode: 'masonry', gridCoverRatio: '4:5' };
+const defaults: BoardPreferences = { keys: defaultKeys, optimize: true, swapSelection: false, confirmSingleTrash: false,
+  gridLayoutMode: 'masonry', gridCoverRatio: '4:5', visual: visualPreset('maximum') };
 
 export const keyChoices = ['Tab', ...Array.from('1234567890', n => 'Digit' + n),
   ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => 'Key' + letter)];
 export const keyLabel = (code: string) => code.replace(/^(Digit|Key)/, '');
 
-function loadPreferences(): BoardPreferences {
+export function loadPreferences(): BoardPreferences {
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
     if (!stored) return defaults;
@@ -35,8 +82,10 @@ function loadPreferences(): BoardPreferences {
     }
     return {
       keys, optimize: stored.optimize !== false, swapSelection: stored.swapSelection === true,
+      confirmSingleTrash: stored.confirmSingleTrash === true,
       gridLayoutMode: gridLayoutModes.includes(stored.gridLayoutMode) ? stored.gridLayoutMode : defaults.gridLayoutMode,
       gridCoverRatio: Object.hasOwn(gridCoverRatios, stored.gridCoverRatio) ? stored.gridCoverRatio : defaults.gridCoverRatio,
+      visual: loadVisualPreferences(stored.visual),
     };
   } catch { return defaults; }
 }

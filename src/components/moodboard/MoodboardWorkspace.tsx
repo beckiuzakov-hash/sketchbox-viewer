@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, DragEvent, PointerEvent, ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Frame, ImagePlus, Link2, Palette, Plus, StickyNote, Users, X, LayoutGrid } from 'lucide-react';
-import { useViewerStore } from '../../store/useViewerStore';
+import type { CSSProperties, PointerEvent, ReactNode } from 'react';
+import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Frame, ImagePlus, Link2, Palette, Plus, StickyNote, Users, X, LayoutGrid, Trash2 } from 'lucide-react';
+import { setProjectCover, useViewerStore } from '../../store/useViewerStore';
 import { boardPalette, boardPhoto, EMPTY_MOODBOARD, newMoodboardPage, safeBoardLink, uploadBoardPhoto } from '../../services/moodboard';
 import type { BoardItem, MoodboardDocument, MoodboardPage } from '../../types/moodboard';
+import type { ClipTarget } from '../../services/clipping';
 import type { FolderSession } from '../../services/folderSession';
-import { BoardLightbox, CropPhoto, type BoardPreviewPhoto } from './MoodboardPanels';
+import { BoardLightbox, CropPhoto, TrashConfirmation, type BoardPreviewPhoto } from './MoodboardPanels';
 import { MoodboardSettings, DEFAULT_BOARD_BACKGROUND, isDarkBoard } from './BoardBackgroundControl';
 import { keyLabel, useMoodboardPreferences } from './moodboardPreferences';
 import { FavoritePhotoButton, MoodboardDateWheel, MoodboardFilterMenu, photoAuthor, photoDay, type PhotoFilters } from './MoodboardFilters';
@@ -14,7 +15,7 @@ import { VirtualMasonry, type MasonryHandle } from './VirtualMasonry';
 import { useDesktopThumbnail } from './useDesktopThumbnail';
 import { COLOR_MATCH_THRESHOLD, extractPhotoColors, hexToLab, photoColorScore, representativeColors } from '../../services/colorMatcher';
 import { avatarColor, boardThreads, MoodAvatar, useMoodboardRoster, useSeenMessages } from './MoodboardActivity';
-import { EditorialIndex, ProjectsMenu, type CoverEntry } from './EditorialIndex';
+import { ActiveProjectTitle, EditorialIndex, ProjectsMenu, type CoverEntry } from './EditorialIndex';
 import { editorialTextures } from './stippleNoise';
 import { useTactileAudio } from './tactileAudio';
 import { packBoardPhotos, photoCaption, photoTitle, readPhotoAspect, unplacedPhotos } from './photoLayout';
@@ -38,12 +39,14 @@ function photoPreview(collection: BoardItem[], index: number): Preview {
   })) };
 }
 
-export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFolder, appSettings }: {
+export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFolder, appSettings, onClipTargetChange, trashFolderPhotos }: {
   folder?: FolderSession;
   recentFolders: CoverEntry[];
   openFolder: () => void;
   closeFolder: () => void;
   appSettings: ReactNode;
+  trashFolderPhotos: (sessionId: string, paths: string[]) => Promise<string[]>;
+  onClipTargetChange: (target: ClipTarget | undefined) => void;
 }) {
   const projects = useViewerStore(s => s.projects);
   const project = useViewerStore(s => s.projects.find(item => item.id === s.activeId));
@@ -102,10 +105,17 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
   const repairedBoards = useRef(new Set<string>());
   const page = data.boards[path[path.length - 1]];
   const background = page.background ?? DEFAULT_BOARD_BACKGROUND;
-  const settingsDrawer = <MoodboardSettings background={background} readOnly={false} audio={audio}
+  const settingsDrawer = <MoodboardSettings home={indexOpen} background={background} readOnly={false} audio={audio}
     preferences={preferences} save={savePreferences} appSettings={appSettings} grainTile={textures['--charcoal-grain']} open={settingsOpen}
     onOpenChange={setSettingsOpen} change={next => editPage(board => ({ ...board, background: next }))} />;
   const boardId = page.id;
+  const clipTargetId = folder ? boardId : project && 'project:' + project.id;
+  const clipTargetName = folder ? (boardId === folder.document.sets[0] ? folder.name : page.name) : page.name;
+  useLayoutEffect(() => {
+    onClipTargetChange(!indexOpen && clipTargetId ? { id: clipTargetId, name: clipTargetName, boardId } : undefined);
+    return () => onClipTargetChange(undefined);
+  }, [boardId, clipTargetId, clipTargetName, indexOpen, onClipTargetChange]);
+
   const [selected, setSelected] = useState<string[]>([]);
   const [chat, setChat] = useState(() => !!folder || !window.matchMedia('(max-width: 780px)').matches);
   const [chatView, setChatView] = useState<'chat' | 'people'>('chat');
@@ -124,6 +134,34 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     const index = page.items.findIndex(item => item.id === folder.initialPhotoId);
     return index < 0 ? undefined : photoPreview(page.items, index);
   });
+  const [trashRequest, setTrashRequest] = useState<BoardItem[]>();
+  const [trashMenu, setTrashMenu] = useState<{ item: BoardItem; x: number; y: number }>();
+  const trashMenuRef = useRef<HTMLDivElement>(null);
+  const trashPending = useRef(false);
+  const [trashBusy, setTrashBusy] = useState(false);
+  const [trashToast, setTrashToast] = useState('');
+  const trashToastTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(trashToastTimer.current), []);
+  useEffect(() => {
+    if (!trashMenu) return;
+    const outside = (event: globalThis.PointerEvent) => {
+      if (!(event.target instanceof Node) || !trashMenuRef.current?.contains(event.target)) setTrashMenu(undefined);
+    };
+    const dismiss = () => setTrashMenu(undefined);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); dismiss(); }
+    };
+    window.addEventListener('pointerdown', outside, true);
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('keydown', escape, true);
+    return () => {
+      window.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('blur', dismiss);
+      window.removeEventListener('keydown', escape, true);
+    };
+  }, [trashMenu]);
   const [targetSet, setTargetSet] = useState('');
   const [offset, setOffset] = useState<Point>({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
@@ -207,8 +245,8 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
   const entries = useMemo(() => {
     const cover = projectData.boards[projectData.sets[0]]?.items.find(item => item.kind === 'photo')?.source;
     return projects.map((entry): CoverEntry => ({
-      id: entry.id, title: entry.name, image: (entry.id === project?.id ? cover : undefined) || entry.thumbnailDataUrl || undefined,
-      subtitle: 'Проект · ' + entry.photoCount.toLocaleString('ru') + ' фото',
+      id: entry.id, title: entry.name, image: entry.thumbnailDataUrl || (entry.id === project?.id ? cover : undefined),
+      kind: 'project', settings: entry.coverSettings, createdAt: entry.createdAt, updatedAt: entry.updatedAt, count: entry.assetCount ?? entry.photoCount,
     }));
   }, [projectData, project?.id, projects]);
   const inspectItem = photos.find(item => item.id === preview?.photos[preview.index]?.itemId);
@@ -413,13 +451,6 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
   function filesToBoard(files: File[], point: Point, inChat = false) {
     addPhotos(files.filter(f => !f.type || f.type.startsWith('image/')).map(file => ({ source: file, name: file.name.replace(/\.[^.]+$/, '') })), point, inChat);
   }
-  function dropped(event: DragEvent, inChat: boolean) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (readOnly) return;
-    const point = inChat ? insertionPoint() : boardPoint(event.clientX, event.clientY);
-    filesToBoard([...event.dataTransfer.files], point, inChat);
-  }
   function focus(item: BoardItem) {
     const rect = surface.current!.querySelector('.ed-board-content')!.getBoundingClientRect();
     setOffset({ x: rect.width / 2 - (item.x + item.width / 2) * zoom, y: rect.height / 2 - (item.y + item.height / 2) * zoom });
@@ -522,6 +553,66 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     if (move) select([]);
     setTargetSet('');
   }
+  function finishRemoval(ids: Set<string>, message: string) {
+    if (!ids.size) return;
+
+    window.clearTimeout(trashToastTimer.current);
+    setTrashToast(message);
+    trashToastTimer.current = window.setTimeout(() => setTrashToast(''), 1600);
+    setSelected(previous => previous.filter(id => !ids.has(id)));
+    setPreview(previous => {
+      if (!previous) return previous;
+      const photos = previous.photos.filter(photo => !ids.has(photo.itemId));
+      if (photos.length === previous.photos.length) return previous;
+      if (!photos.length) return undefined;
+      const next = previous.photos.slice(previous.index).find(photo => !ids.has(photo.itemId))
+        ?? previous.photos.slice(0, previous.index).reverse().find(photo => !ids.has(photo.itemId));
+      return { photos, index: photos.findIndex(photo => photo === next) };
+    });
+  }
+  async function trashPhotos(items: BoardItem[]) {
+    if (!folder?.rootPath || trashPending.current) return;
+    const paths = items.flatMap(item => item.desktopImage ? [item.desktopImage.path] : []);
+    if (!paths.length) return;
+    trashPending.current = true;
+    setTrashBusy(true);
+    setTrashRequest(undefined);
+    const notify = useViewerStore.getState().notify;
+    try {
+      const removed = new Set(await trashFolderPhotos(folder.id, paths));
+      const ids = new Set(items.filter(item => item.desktopImage && removed.has(item.desktopImage.path)).map(item => item.id));
+      finishRemoval(ids, 'Перемещено в корзину');
+      if (ids.size) setFolderFavorites(previous => new Set([...previous].filter(id => !ids.has(id))));
+      if (removed.size < paths.length) notify(removed.size ? 'Некоторые файлы не удалось переместить в корзину.' : 'Не удалось переместить фото в корзину.');
+    } catch {
+      notify('Не удалось переместить фото в корзину.');
+    } finally {
+      setTrashBusy(false);
+      trashPending.current = false;
+    }
+  }
+  function canRemovePhoto(item: BoardItem) {
+    return item.kind === 'photo' && (folder ? Boolean(folder.rootPath && item.desktopImage) : !readOnly && !item.locked);
+  }
+  const removePhotoLabel = folder ? 'В корзину' : 'Удалить из проекта';
+  function requestTrash(items: BoardItem[]) {
+    if (trashPending.current) return;
+    setTrashMenu(undefined);
+    if (!folder) {
+      if (!mayEdit()) return;
+      const ids = new Set(items.filter(canRemovePhoto).map(item => item.id));
+      if (!ids.size) return;
+      editPage(board => withoutItems(board, ids));
+      finishRemoval(ids, 'Удалено из проекта');
+      return;
+    }
+    if (!folder.rootPath) return;
+    const diskPhotos = items.filter(item => item.kind === 'photo' && item.desktopImage);
+    if (!diskPhotos.length) return;
+    if (diskPhotos.length === 1 && !preferences.confirmSingleTrash) void trashPhotos(diskPhotos);
+    else setTrashRequest(diskPhotos);
+  }
+
   function deleteSelected() {
     const ids = new Set(selection.filter(i => !i.locked).map(i => i.id));
     if (selection.some(i => ids.has(i.id) && i.childId) && !window.confirm('Удалить выбранные доски вместе с карточками и чатом?')) return;
@@ -585,7 +676,15 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
       if (e.code === keys.crop && canCrop) { e.preventDefault(); setCropId(one.id); }
       if (e.code === keys.pack && canPack) { e.preventDefault(); pack(); }
       if (e.key === 'Escape') { select([]); setTargetSet(''); }
-      if (e.key === 'Delete' && selection.length && !readOnly) { e.preventDefault(); deleteSelected(); }
+      if (e.key === 'Delete') {
+        if ((selection.length ? selection.every(canRemovePhoto) : targetPhoto && canRemovePhoto(targetPhoto))) {
+          e.preventDefault();
+          requestTrash(selection.length ? selection : targetPhoto ? [targetPhoto] : []);
+        } else if (!readOnly && selection.length) {
+          e.preventDefault();
+          deleteSelected();
+        }
+      }
     };
     const paste = (e: ClipboardEvent) => {
       if (readOnly || preview || cropItem || document.querySelector('dialog[open], [data-board-settings][data-open=true]')) return;
@@ -605,7 +704,7 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     : visibleItems.map(item => transformed(item, gesture.current, drag));
   const itemMap = new Map(moving.map(item => [item.id, item]));
   const pan = gesture.current?.mode === 'pan' && drag ? drag : { x: 0, y: 0 };
-  if (indexOpen) return <EditorialIndex projects={entries} recentFolders={recentFolders} style={textures} browseArchive={browseArchive}
+  if (indexOpen) return <EditorialIndex projects={entries} recentFolders={recentFolders} style={textures} browseArchive={browseArchive} visual={preferences.visual}
     open={entry => void openCover(entry)} create={() => void createCoverProject()} openFolder={openFolder} current={project?.id}
     settings={settingsDrawer} />;
 
@@ -703,6 +802,10 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     }}
     showAuthor={item.authorId ? item.authorId !== authorId : !!item.author && item.author !== author}
     open={() => item.childId && navigate([...path, item.childId])} show={() => void viewPhoto(item)}
+    removePhotoLabel={removePhotoLabel}
+    trashPhoto={canRemovePhoto(item) && !trashBusy ? () => requestTrash([item]) : undefined}
+    openTrashMenu={(canRemovePhoto(item) && !trashBusy) || (!readOnly && item.kind === 'photo') ? (x, y) =>
+      setTrashMenu({ item, x: Math.max(4, Math.min(x, window.innerWidth - (folder ? 152 : 240))), y: Math.max(4, Math.min(y, window.innerHeight - (folder ? 52 : 90))) }) : undefined}
     onColor={source => updateItem(item.id, { source, text: source })} />;
   const tiles = (items: BoardItem[]) => items.map(item => renderTile(item));
 
@@ -715,9 +818,10 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     }}>
     <header className="mood-header">
       <nav className="mood-breadcrumbs" aria-label="Путь к доске">
-        <button onClick={() => { updateBoardUrl(); if (folder) closeFolder(); else { setBrowseArchive(false); setIndexOpen(true); } }} title="На главный экран">
-          <ArrowLeft size={16} /><span>{folder?.name ?? project?.name ?? 'Проект'}</span>
+        <button onClick={() => { updateBoardUrl(); if (folder) closeFolder(); else { setBrowseArchive(false); setIndexOpen(true); } }} title="На главный экран" aria-label="На главный экран">
+          <ArrowLeft size={16} />{(folder || !project) && <span>{folder?.name ?? 'Проект'}</span>}
         </button>
+        {!folder && project && <ActiveProjectTitle key={project.id} entry={{ id: project.id, title: project.name }} />}
         {path.map((id, i) => <span key={id}><ChevronRight size={13} /><button aria-current={i === path.length - 1 ? 'page' : undefined}
           onClick={() => navigate(path.slice(0, i + 1))}>{data.boards[id].name}</button></span>)}
       </nav>
@@ -782,7 +886,7 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
         </aside>
       </div>}
       {chat && !folder && <div className="mood-chat-column">
-      <aside className="mood-chat ed-charcoal" onDragOver={e => e.preventDefault()} onDrop={e => dropped(e, true)}>
+      <aside className="mood-chat ed-charcoal">
         <div className="ed-room-index-heading">
           <h2>Доски</h2>
           {!readOnly && <button type="button" aria-label="Добавить доску" title="Добавить доску"
@@ -866,8 +970,6 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
         data-custom-background={!!page.background} data-dots={background.dots} data-dark={isDarkBoard(background.color)}
         onPointerDown={masonry ? undefined : e => pointerDown(e)} onPointerMove={masonry ? undefined : pointerMove}
         onPointerUp={masonry ? undefined : e => finish(e)} onPointerCancel={masonry ? undefined : e => finish(e, true)}
-        onDragOver={e => { if (!readOnly) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
-        onDrop={e => dropped(e, false)}
         onWheel={masonry ? undefined : e => {
           if (textTarget(e.target) || (e.target instanceof Element && e.target.closest('[data-board-background],.mood-filters,.mood-date-wheel')) || gesture.current) return;
           const next = Math.max(.22, Math.min(3, zoom * Math.exp(-e.deltaY * .0012)));
@@ -914,6 +1016,10 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
         <div className="mood-canvas-toolbar" hidden={!selection.length}
           onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()}
           onMouseDown={e => e.stopPropagation()} onChange={e => e.stopPropagation()}>
+          {selection.length > 0 && selection.every(canRemovePhoto) && <>
+            <button type="button" className="ed-trash-action" disabled={trashBusy} onClick={() => requestTrash(selectedPhotos)}>{removePhotoLabel} · {selectedPhotos.length}</button>
+            <button type="button" onClick={() => select([])}>Снять выделение</button>
+          </>}
           {!readOnly && selection.length > 0 && <>
             {!!selectedPhotos.length && <>
               <button onClick={() => setGroupName('')}>Объединить в доску</button>
@@ -938,8 +1044,10 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
               {selection.some(i => i.kind === 'photo') && data.sets.some(id => id !== boardId) &&
                 <button onClick={() => setTargetSet(targetSet ? '' : data.sets.find(id => id !== boardId && id !== data.sets[0]) ?? data.sets[0])}>В комплект</button>}
             </>}
-            <button disabled={selection.every(i => i.locked)} onClick={deleteSelected}>Удалить</button>
-            <button onClick={() => { setGroupName(undefined); select([]); }}>Снять выделение</button>
+            {!selection.every(canRemovePhoto) && <>
+              <button disabled={selection.every(i => i.locked)} onClick={deleteSelected}>Удалить</button>
+              <button onClick={() => { setGroupName(undefined); select([]); }}>Снять выделение</button>
+            </>}
           </>}
           {!masonry && !!targetSet && selection.length > 0 && <div className="mood-transfer">
             <select aria-label="Целевой комплект" value={targetSet} onChange={e => setTargetSet(e.target.value)}>
@@ -1027,8 +1135,23 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     {cropItem && <CropPhoto key={cropItem.id} item={cropItem} close={() => setCropId(undefined)} commit={crop => {
       updateItem(cropItem.id, { crop, colorPalette: undefined }); setCropId(undefined);
     }} />}
-    {preview && <BoardLightbox {...preview} shortcuts={keys} setIndex={index => setPreview({ ...preview, index })}
-      onFullscreenExit={() => { suppressPhotoClicksUntil.current = performance.now() + 300; }}
+    {trashMenu && <div ref={trashMenuRef} className="ed-trash-menu" style={{ left: trashMenu.x, top: trashMenu.y }}
+      onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+      {!folder && project && <button type="button" autoFocus onClick={() => {
+        const id = trashMenu.item.id;
+        setTrashMenu(undefined);
+        void setProjectCover(project.id, id).catch(() => useViewerStore.getState().notify('Не удалось установить обложку.'));
+      }}>Сделать обложкой проекта</button>}
+      {canRemovePhoto(trashMenu.item) && <button type="button" className="ed-trash-action" autoFocus={!!folder}
+        onClick={() => requestTrash([trashMenu.item])}><Trash2 size={15} /> {removePhotoLabel}</button>}
+    </div>}
+    <p className="ed-trash-toast" role="status">{trashToast}</p>
+    {trashRequest && <TrashConfirmation names={trashRequest.map(item => item.sourceName || photoCaption(item) || 'Фото')}
+      confirm={() => void trashPhotos(trashRequest)} cancel={() => setTrashRequest(undefined)} />}
+    {preview && <BoardLightbox {...preview} shortcuts={keys} visual={preferences.visual} setIndex={index => setPreview(current => current && index < current.photos.length ? { ...current, index } : current)}
+      removePhotoLabel={removePhotoLabel}
+      trashPhoto={inspectItem && canRemovePhoto(inspectItem) && !trashBusy ? () => requestTrash([inspectItem]) : undefined}
+      onPointerExit={() => { suppressPhotoClicksUntil.current = performance.now() + 300; }}
       close={() => {
         const photoId = preview.photos[preview.index]?.itemId;
         if (masonry && photoId) masonryGrid.current?.scrollToItem(photoId);
@@ -1061,10 +1184,13 @@ function Rail({ label, icon: Icon, action, disabled, shortcut }: {
   return <button aria-label={label} title={shortcut ? label + ' (' + shortcut + ')' : label} aria-keyshortcuts={shortcut}
     onClick={action} disabled={disabled}><Icon size={18} strokeWidth={1.65} /></button>;
 }
-function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, show, onColor, showAuthor, grid, swapSelection, select, favorite, isVisible, onPhotoRatio }: {
+function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, show, onColor, showAuthor, grid, swapSelection, select, favorite, isVisible, onPhotoRatio, trashPhoto, openTrashMenu, removePhotoLabel }: {
   item: BoardItem; board?: MoodboardPage; selected: boolean; readOnly: boolean; showAuthor: boolean;
   folderPhoto: boolean; grid: boolean; swapSelection: boolean; select: (toggle: boolean, range?: boolean) => void;
   onPhotoRatio?: (ratio: number) => void;
+  trashPhoto?: () => void;
+  removePhotoLabel: string;
+  openTrashMenu?: (x: number, y: number) => void;
   favorite: () => void; isVisible: (item: BoardItem) => boolean;
   start: (e: PointerEvent, item: BoardItem, resize?: boolean) => void; open: () => void; show: () => void; onColor: (value: string) => void;
 }) {
@@ -1088,9 +1214,20 @@ function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, 
       if (e.key === 'Enter') { if (item.kind === 'board') open(); else if (item.kind === 'photo') show(); }
       if (e.code === 'Space' && (item.kind !== 'photo' || e.shiftKey)) { e.preventDefault(); select(e.shiftKey); }
     } : undefined}
+    onContextMenu={openTrashMenu ? event => {
+      event.preventDefault();
+      event.stopPropagation();
+      openTrashMenu(event.clientX, event.clientY);
+    } : undefined}
     onDoubleClick={() => item.kind === 'board' ? open() : !grid && !folderPhoto && item.kind === 'photo' && show()}>
     {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} lazy={grid || folderPhoto} onPhotoRatio={onPhotoRatio} /></div>
       {(!readOnly || folderPhoto) && <FavoritePhotoButton favorite={item.favorite} toggle={favorite} />}
+      <button type="button" disabled={!trashPhoto} className="ed-card-trash ed-trash-action"
+        aria-label={folderPhoto ? 'Удалить в корзину' : removePhotoLabel} title={removePhotoLabel}
+        onPointerDown={event => event.stopPropagation()} onClick={event => {
+          event.stopPropagation();
+          trashPhoto?.();
+        }}><Trash2 size={14} /></button>
       {grid && (!readOnly || folderPhoto) && <input type="checkbox" className="ed-photo-check" checked={selected}
         aria-label="Выбрать фото" onChange={() => select(true)} />}
       {caption && <div className="mood-photo-caption" title={caption}>{caption}</div>}</>}

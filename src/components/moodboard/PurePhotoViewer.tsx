@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent, type SyntheticEvent } from 'react';
-import { ArrowLeft, ArrowRight, Minus, Plus } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Minus, Plus, Trash2 } from 'lucide-react';
+import { FavoritePhotoButton } from './MoodboardFilters';
 import { FullscreenEdgeNavigation } from './FullscreenEdgeNavigation';
 
 type Point = { x: number; y: number };
@@ -10,8 +11,9 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 const midpoint = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
-export function PurePhotoViewer({ source, name, failed, canStep, step, close }: {
-  source?: string; name: string; failed: boolean; canStep: boolean; step: (delta: number) => void; close: () => void;
+export function PurePhotoViewer({ source, name, failed, canStep, step, close, trashPhoto, removePhotoLabel, favorite, toggleFavorite }: {
+  source?: string; name: string; failed: boolean; canStep: boolean; step: (delta: number) => void; close: () => void; trashPhoto?: () => void; removePhotoLabel: string;
+  favorite?: boolean; toggleFavorite?: () => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -219,6 +221,9 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
       <button type="button" aria-label="Увеличить" disabled={view.zoom >= 6 || !source} onClick={() => nudge(1.25)}><Plus size={15} /></button>
       <button type="button" disabled={view.zoom <= 1} onClick={() => apply(fit)}>Сброс</button>
       <button type="button" aria-label="Следующее фото" disabled={!canStep} onClick={() => step(1)}><ArrowRight size={16} /></button>
+      {toggleFavorite && <FavoritePhotoButton favorite={favorite} toggle={toggleFavorite} />}
+      <button type="button" disabled={!trashPhoto} className="ed-trash-action" aria-label={removePhotoLabel} title={removePhotoLabel}
+        aria-keyshortcuts="Delete" onClick={trashPhoto}><Trash2 size={15} /></button>
       <button type="button" onClick={exit}>Закрыть <kbd>Esc</kbd></button>
     </div>
   </div>;

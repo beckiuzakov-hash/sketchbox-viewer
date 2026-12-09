@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Grid2X2, Info, Keyboard, Settings, Volume2, X } from 'lucide-react';
+import { Grid2X2, Info, Keyboard, Settings, SlidersHorizontal, Volume2, X } from 'lucide-react';
 import type { BoardBackground } from '../../types/moodboard';
-import { defaultKeys, gridCoverRatios, gridLayoutModes, keyChoices, keyLabel, type BoardKeys, type BoardPreferences, type GridCoverRatio } from './moodboardPreferences';
+import { defaultKeys, gridCoverRatios, gridLayoutModes, keyChoices, keyLabel, visualPreset, visualProfiles,
+  type BoardKeys, type BoardPreferences, type GridCoverRatio, type VisualPreferences } from './moodboardPreferences';
 import type { useTactileAudio } from './tactileAudio';
 
 export const DEFAULT_BOARD_BACKGROUND: BoardBackground = { color: '#f4f3ef', dots: true };
@@ -16,6 +17,17 @@ const gridLayoutLabels = {
   masonry: 'Пазл (оригинал)',
   cover: 'Единый кроп',
 };
+const profileLabels = { economy: 'Экономичный', balanced: 'Сбалансированный', maximum: 'Максимальный', custom: 'Пользовательский' };
+const clearingSliders = [
+  ['intensity', 'Интенсивность', 0, 100],
+  ['sensitivity', 'Чувствительность приближения', 25, 200],
+  ['fieldSize', 'Размер очищаемой зоны', 50, 200],
+] as const;
+const visualEffects = [
+  ['membrane', 'Sculptural Membrane', 'Морфические стрелки карусели'],
+  ['airDissolve', 'Air Dissolve', 'Зернистая анимация кнопки закрытия'],
+  ['noir', 'Noir', 'Анимация запуска приложения. Вступает в силу при следующем запуске.'],
+] as const;
 
 const actions: Record<keyof BoardKeys, string> = {
   inspect: 'Полноэкранный просмотр', crop: 'Кроп', pack: 'Выровнять', chat: 'Чат', tools: 'Инструменты просмотра',
@@ -30,7 +42,8 @@ export function isDarkBoard(color: string) {
   return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722 < .23;
 }
 
-export function MoodboardSettings({ background, change, preferences, save, audio, readOnly, appSettings, grainTile, open, onOpenChange }: {
+export function MoodboardSettings({ home, background, change, preferences, save, audio, readOnly, appSettings, grainTile, open, onOpenChange }: {
+  home?: boolean;
   background: BoardBackground;
   change: (next: BoardBackground) => void;
   preferences: BoardPreferences;
@@ -46,10 +59,14 @@ export function MoodboardSettings({ background, change, preferences, save, audio
   const panel = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [activeSection, setActiveSection] = useState(0);
+  const visual = preferences.visual;
+  const saveVisual = (next: VisualPreferences) => save({ ...preferences, visual: next });
+  const customizeVisual = (change: Partial<VisualPreferences>) => saveVisual({ ...visual, ...change, profile: 'custom' });
   const sections = [
     { label: 'Холст и фото', icon: Grid2X2 },
     { label: 'Звук', icon: Volume2 },
     { label: 'Клавиши', icon: Keyboard },
+    { label: 'Визуал', icon: SlidersHorizontal },
     { label: 'О программе', icon: Info },
   ];
 
@@ -88,7 +105,9 @@ export function MoodboardSettings({ background, change, preferences, save, audio
       onPointerDown={event => event.stopPropagation()} onClick={event => {
         event.stopPropagation();
         onOpenChange(!open);
-      }}><Settings size={17} aria-hidden="true" /></button>
+      }}>{home ? <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.7" aria-hidden="true"><path d="M12 1v22M1 12h22M4.2 4.2l15.6 15.6m0-15.6L4.2 19.8" /></svg>
+        : <Settings size={17} aria-hidden="true" />}</button>
     {createPortal(<div ref={panel} id="moodboard-settings" className="ed-settings-panel" role="region"
       aria-label="Настройки" aria-hidden={!open} data-board-settings data-open={open}
       style={{ '--ed-grain-tile': grainTile ?? 'none' } as CSSProperties}
@@ -141,6 +160,8 @@ export function MoodboardSettings({ background, change, preferences, save, audio
       <fieldset>
         <label>Оптимизация фото (WebP · до 1600 px) <input type="checkbox" checked={preferences.optimize}
           onChange={event => save({ ...preferences, optimize: event.currentTarget.checked })} /></label>
+        <label>Подтверждать удаление одного фото в корзину <input type="checkbox" checked={preferences.confirmSingleTrash}
+          onChange={event => save({ ...preferences, confirmSingleTrash: event.currentTarget.checked })} /></label>
       </fieldset>
       </>}
       {activeSection === 1 && <fieldset aria-label="Звук">
@@ -163,10 +184,45 @@ export function MoodboardSettings({ background, change, preferences, save, audio
           <option value="false">Ctrl/⌘ / Shift + клик</option>
           <option value="true">Shift / Ctrl/⌘ + клик</option>
         </select></label>
+        <label>В корзину / удалить с доски <kbd>Delete</kbd></label>
         <button type="button" onClick={() => save({ ...preferences, keys: defaultKeys, swapSelection: false })}>Сбросить сочетания</button>
       </fieldset>
       }
-      {activeSection === 3 && <>{appSettings}</>}
+      {activeSection === 3 && <>
+        <fieldset>
+          <legend>Производительность</legend>
+          <label>Профиль <select value={visual.profile} onChange={event => {
+            const profile = event.currentTarget.value as VisualPreferences['profile'];
+            if (profile === 'custom') customizeVisual({});
+            else saveVisual(visualPreset(profile));
+          }}>
+            {[...visualProfiles, 'custom' as const].map(profile => <option key={profile} value={profile}>{profileLabels[profile]}</option>)}
+          </select></label>
+          {visual.profile === 'custom' && <small className="ed-visual-note">Режим отрисовки: {profileLabels[visual.rendering]}</small>}
+          <button type="button" onClick={() => saveVisual(visualPreset('maximum'))}>Восстановить настройки по умолчанию</button>
+        </fieldset>
+        <fieldset disabled={visual.rendering === 'economy'}>
+          <legend>Sculptural Clearing</legend>
+          {visual.rendering === 'economy' && <small className="ed-visual-note">Для очищения фактуры нужен профиль с фоном WebGL.</small>}
+          <label>Очищение фактуры <input type="checkbox" checked={visual.clearing}
+            onChange={event => customizeVisual({ clearing: event.currentTarget.checked })} /></label>
+          {clearingSliders.map(([key, label, min, max]) => <label key={key} className="ed-visual-range">
+            <span>{label}</span>
+            <input type="range" aria-label={label} aria-valuetext={visual[key] + '%'} min={min} max={max} value={visual[key]}
+              onChange={event => customizeVisual({ [key]: event.currentTarget.valueAsNumber })} />
+            <output>{visual[key]}%</output>
+          </label>)}
+        </fieldset>
+        <fieldset>
+          <legend>Интерактивные эффекты</legend>
+          {visualEffects.map(([key, name, description]) => <label key={key} className="ed-visual-effect">
+            <span>{name}<small className="ed-visual-note">{description}</small></span>
+            <input type="checkbox" aria-label={name} checked={visual[key]}
+              onChange={event => customizeVisual({ [key]: event.currentTarget.checked })} />
+          </label>)}
+        </fieldset>
+      </>}
+      {activeSection === 4 && <>{appSettings}</>}
       </div>
     </div>, document.body)}
   </>;

@@ -1,18 +1,40 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Maximize2, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { ArrowLeft, ArrowRight, Check, Maximize2, Trash2, X } from 'lucide-react';
 import { useImageUrl } from './useImageUrl';
 import { extractPhotoColors } from '../../services/colorMatcher';
 import { desktopThumbnail } from '../../services/desktopThumbnail';
 import { boardPalette } from '../../services/moodboard';
 import type { BoardItem, CropRect, DesktopImage } from '../../types/moodboard';
 import { tactileTick } from './tactileAudio';
-import { keyLabel, type BoardKeys } from './moodboardPreferences';
+import { keyLabel, type BoardKeys, type VisualPreferences } from './moodboardPreferences';
 import { useCoverFlowMotion } from './useCoverFlowMotion';
 import { FavoritePhotoButton } from './MoodboardFilters';
 import { PurePhotoViewer } from './PurePhotoViewer';
 import { useDesktopThumbnail } from './useDesktopThumbnail';
+import { airDissolveDuration, continueAirDissolve, createAirDissolve, smoothstep } from './airDissolve';
 
 export type BoardPreviewPhoto = { name: string; source?: string; load?: () => Promise<File>; prepare?: () => Promise<string>; itemId: string; origin?: string; desktopImage?: DesktopImage };
+
+export function TrashConfirmation({ names, confirm, cancel }: {
+  names: string[];
+  confirm: () => void;
+  cancel: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => { dialog.current?.showModal(); }, []);
+  return <dialog ref={dialog} className="ed-project-manage" aria-labelledby="ed-trash-title"
+    onCancel={event => { event.preventDefault(); cancel(); }}
+    onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+    <header><h2 id="ed-trash-title">Переместить в корзину?</h2></header>
+    <form onSubmit={event => { event.preventDefault(); confirm(); }}>
+      <p>{names.length === 1 ? '«' + names[0] + '»' : 'Количество выбранных файлов: ' + names.length}</p>
+      <footer>
+        <button type="button" autoFocus onClick={cancel}>Отмена</button>
+        <button type="submit" className="ed-trash-action">В корзину</button>
+      </footer>
+    </form>
+  </dialog>;
+}
 
 export function CropPhoto({ item, commit, close }: { item: BoardItem; commit: (crop: CropRect | undefined) => void; close: () => void }) {
   const [crop, setCrop] = useState(item.crop);
@@ -108,11 +130,115 @@ const blurActiveElement = () => {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 };
 
-export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit, crop, setA, inSetA, setName, discuss, shortcuts, favorite, toggleFavorite }: {
+function CoverFlowClose({ close, animated, limitDensity }: { close: () => void; animated: boolean; limitDensity: boolean }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const draw = useRef<ReturnType<typeof createAirDissolve>>();
+  const motion = useRef({
+    value: 0, target: 0, frame: 0, last: 0, press: undefined as number | undefined,
+    source: 0, pointer: undefined as number | undefined, cancelled: false,
+  });
+  const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  useLayoutEffect(() => {
+    if (canvas.current) draw.current = createAirDissolve(canvas.current, limitDensity);
+    draw.current?.(0, 0);
+    const state = motion.current;
+    return () => {
+      cancelAnimationFrame(state.frame);
+      state.frame = 0;
+      state.last = state.value = state.target = 0;
+      state.press = state.pointer = undefined;
+      state.cancelled = false;
+      draw.current = undefined;
+    };
+  }, [animated, limitDensity]);
+
+  function tick(now: number) {
+    const state = motion.current;
+    state.frame = 0;
+    const dt = state.last ? Math.min(50, now - state.last) : 16;
+    state.last = now;
+    if (state.press !== undefined) {
+      const progress = (now - state.press) / airDissolveDuration;
+      draw.current?.(state.source, progress);
+      if (progress < 1) wake();
+    } else {
+      const speed = state.target > state.value ? 380 : 290;
+      const delta = state.target - state.value;
+      state.value += Math.sign(delta) * Math.min(Math.abs(delta), dt / speed);
+      draw.current?.(smoothstep(0, 1, state.value), 0);
+      if (state.value !== state.target) wake();
+    }
+    if (!state.frame) state.last = 0;
+  }
+
+  function wake() {
+    if (!motion.current.frame) motion.current.frame = requestAnimationFrame(tick);
+  }
+
+  function hover(active: boolean) {
+    const state = motion.current;
+    state.target = active ? 1 : 0;
+    if (!reducedMotion() && state.press === undefined && state.value !== state.target) wake();
+  }
+
+  function beginPress(event: PointerEvent<HTMLButtonElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    const state = motion.current;
+    state.pointer = event.pointerId;
+    state.cancelled = false;
+    if (reducedMotion()) return;
+    state.source = smoothstep(0, 1, state.value);
+    state.press = performance.now();
+    wake();
+  }
+
+  function cancelPress() {
+    const state = motion.current;
+    if (state.pointer === undefined) return;
+    state.cancelled = true;
+    state.pointer = undefined;
+    state.press = undefined;
+    if (!reducedMotion()) wake();
+  }
+
+  function leave() {
+    hover(false);
+    cancelPress();
+  }
+
+  return <div className="ed-inspect-close-zone">
+    <button type="button" className="ed-inspect-close" title="Вернуться к доске (Esc)"
+      aria-label="Вернуться к доске (Esc)" aria-keyshortcuts="Escape"
+      onPointerEnter={animated ? event => { if (event.pointerType !== 'touch') hover(true); } : undefined}
+      onPointerLeave={animated ? leave : undefined} onPointerCancel={animated ? leave : undefined}
+      onFocus={animated ? event => { if (event.currentTarget.matches(':focus-visible')) hover(true); } : undefined}
+      onBlur={animated ? leave : undefined} onPointerDown={animated ? beginPress : undefined} onPointerUp={animated ? event => {
+        if (motion.current.pointer !== event.pointerId) return;
+        if (!event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY))) leave();
+        else motion.current.pointer = undefined;
+      } : undefined} onClick={event => {
+        const state = motion.current;
+        if (event.detail && state.cancelled) return;
+        if (animated && canvas.current && !reducedMotion()) {
+          const source = state.press === undefined ? smoothstep(0, 1, state.value) : state.source;
+          continueAirDissolve(canvas.current.getBoundingClientRect(), source, state.press ?? performance.now(), limitDensity);
+        }
+        close();
+      }}>
+      <canvas ref={canvas} aria-hidden="true" />
+    </button>
+  </div>;
+}
+
+export function BoardLightbox({ photos, index, setIndex, close, onPointerExit, crop, setA, inSetA, setName, discuss, shortcuts, visual, favorite, toggleFavorite, trashPhoto, removePhotoLabel }: {
   photos: BoardPreviewPhoto[]; index: number; setIndex: (value: number) => void; close: () => void;
-  onFullscreenExit: () => void;
+  onPointerExit: () => void;
+  trashPhoto?: () => void;
+  removePhotoLabel: string;
   crop?: () => void; setA?: () => void; inSetA?: boolean; setName?: string; discuss?: () => void;
   shortcuts: BoardKeys;
+  visual: VisualPreferences;
   favorite?: boolean; toggleFavorite?: () => void;
 }) {
   const photo = photos[index];
@@ -125,7 +251,54 @@ export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit
     return () => { if (element?.contains(document.activeElement)) blurActiveElement(); };
   }, []);
   const { position, animation, animate, place } = useCoverFlowMotion(index);
+  const previousCount = useRef(photos.length);
+  useLayoutEffect(() => {
+    if (previousCount.current === photos.length) return;
+    previousCount.current = photos.length;
+    const direction = index === photos.length - 1 && animation.current.target !== index ? -1 : 1;
+    if (!pure && !toolsOpen && photos.length > 1) {
+      place(index - direction * .38);
+      animate(index);
+    } else {
+      place(index);
+      animation.current.target = index;
+    }
+  }, [animation, animate, index, photos.length, place, pure, toolsOpen]);
   const wheel = useRef({ delta: 0, time: 0 });
+  const stagePress = useRef<{ id: number; x: number; y: number; time: number; backdrop: boolean; moved: boolean; drift: number }>();
+
+  function returnToBoard() {
+    blurActiveElement();
+    close();
+  }
+
+  function startStagePress(event: PointerEvent<HTMLDivElement>) {
+    if (!event.isPrimary || event.button !== 0) return;
+    stagePress.current = {
+      id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now(),
+      backdrop: event.target === event.currentTarget, moved: false, drift: 0,
+    };
+  }
+
+  function trackStagePress(event: PointerEvent<HTMLDivElement>) {
+    const press = stagePress.current;
+    if (press?.id !== event.pointerId) return;
+    press.drift = Math.max(press.drift, Math.abs(event.clientX - press.x));
+    press.moved ||= press.drift > 10 || Math.abs(event.clientY - press.y) > 10;
+  }
+
+  function finishStagePress(event: PointerEvent<HTMLDivElement>) {
+    const press = stagePress.current;
+    if (event.pointerType !== 'touch' || press?.id !== event.pointerId) return;
+    trackStagePress(event);
+    if (press.drift > 35 || event.clientY - press.y <= 65 || performance.now() - press.time > 450) return;
+    stagePress.current = undefined;
+    event.preventDefault();
+    event.stopPropagation();
+    onPointerExit();
+    returnToBoard();
+  }
+
   const { source, failed } = usePreviewSource(toolsOpen || pure ? photo : undefined);
   const [detail, setDetail] = useState<{ source: string; size: string }>();
   const desktopImage = photo.prepare ? undefined : photo.desktopImage;
@@ -178,15 +351,22 @@ export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit
   }
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (e.code === 'Space' && e.target instanceof Element && e.target.closest('.ed-inspect-close')) return;
       const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
       const inspect = plain && (e.code === shortcuts.inspect || (shortcuts.inspect === 'Digit1' && e.code === 'Numpad1'));
+      if (trashPhoto && plain && e.key === 'Delete') {
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) trashPhoto();
+        return;
+      }
       if ((plain && e.code === 'Space') || (pure && e.key === 'Escape')) {
         e.preventDefault(); e.stopImmediatePropagation();
         if (!e.repeat) togglePure();
         return;
       }
       if (inspect || ['Escape', 'ArrowLeft', 'ArrowRight'].includes(e.key)) { e.preventDefault(); e.stopImmediatePropagation(); }
-      if (inspect || e.key === 'Escape') { blurActiveElement(); close(); }
+      if (inspect || e.key === 'Escape') returnToBoard();
       if (e.key === 'ArrowLeft') step(-1);
       if (e.key === 'ArrowRight') step(1);
       if (plain && e.code === shortcuts.favorite && toggleFavorite) {
@@ -212,12 +392,23 @@ export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit
     return { frame, photoIndex: wrapFrame(frame, photos.length) };
   }).sort((a, b) => a.photoIndex - b.photoIndex);
   const photoActions = <div className="ed-photo-actions">
+    <button type="button" disabled={!trashPhoto} className="ed-link ed-viewer-trash ed-trash-action" aria-label={removePhotoLabel} title={removePhotoLabel}
+      aria-keyshortcuts="Delete" onClick={trashPhoto}><Trash2 size={16} /></button>
     {toggleFavorite && <FavoritePhotoButton favorite={favorite} toggle={toggleFavorite} />}
     <button type="button" className="ed-link ed-fullscreen-link" onClick={togglePure} aria-keyshortcuts="Space">
       <Maximize2 size={13} /> Полный экран <kbd>· Space</kbd>
     </button>
-    {discuss && <button className="ed-link" onClick={discuss}>Обсудить в чате <ArrowRight size={14} /></button>}
   </div>;
+  const transport = <footer className="ed-inspect-transport">
+    <button className="ed-link" disabled={photos.length < 2} onClick={() => step(-1)} aria-label="Предыдущее фото"><ArrowLeft size={15} /> Пред</button>
+    <input type="range" min={0} max={photos.length - 1} value={index} aria-label="Кадр в подборке"
+      onChange={event => {
+        const target = animation.current.target;
+        const delta = Number(event.currentTarget.value) - wrapFrame(target, photos.length);
+        goTo(target + delta);
+      }} />
+    <button className="ed-link" disabled={photos.length < 2} onClick={() => step(1)} aria-label="Следующее фото">След <ArrowRight size={15} /></button>
+  </footer>;
   return <div ref={host} className="ed-inspect ed-paper" data-tools={toolsOpen} data-pure={pure} role="dialog" aria-modal="true" aria-label="Просмотр фото" onWheel={event => {
     if (pure || event.ctrlKey || event.metaKey || photos.length < 2) return;
     const spec = event.target instanceof Element ? event.target.closest('.ed-spec') : null;
@@ -231,12 +422,12 @@ export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit
     wheel.current = { delta: Math.abs(accumulated) >= 42 ? 0 : accumulated, time: now };
     if (Math.abs(accumulated) >= 42) step(Math.sign(accumulated));
   }}>
-    {pure ? <PurePhotoViewer source={source} name={photo.name} failed={failed}
-      canStep={photos.length > 1} step={step} close={() => {
-        onFullscreenExit();
+    {pure ? <PurePhotoViewer key={photos.length} source={source} name={photo.name} failed={failed}
+      canStep={photos.length > 1} step={step} trashPhoto={trashPhoto} favorite={favorite} toggleFavorite={toggleFavorite} removePhotoLabel={removePhotoLabel} close={() => {
+        onPointerExit();
         togglePure();
       }} /> : <>
-    <header><button className="ed-link" onClick={() => { blurActiveElement(); close(); }}><ArrowLeft size={15} /> Назад к доске <kbd>ESC</kbd></button>
+    <header><button className="ed-link" onClick={returnToBoard}><ArrowLeft size={15} /> Назад к доске <kbd>ESC</kbd></button>
       <div className="ed-inspect-controls">
         <span>{String(index + 1).padStart(2, '0')} / {String(photos.length).padStart(2, '0')}</span>
         <button type="button" className="ed-link ed-inspect-tools" aria-expanded={toolsOpen} aria-controls={toolsOpen ? 'ed-photo-spec' : undefined}
@@ -262,11 +453,25 @@ export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit
           {setName && (setA || inSetA) && <button className="ed-link" disabled={inSetA} onClick={setA}>
             {inSetA ? 'Добавлено' : 'В подборку'} · {setName} {inSetA && <Check size={15} />}
           </button>}
+        {discuss && <button className="ed-link" onClick={discuss}>Обсудить в чате <ArrowRight size={14} /></button>}
           {photoActions}
         </div>
       </aside>
     </div> : <div className="ed-inspect-magazine">
-      <div className="ed-inspect-flow" aria-label="Карусель фотографий">
+      <div className="ed-inspect-flow" aria-label="Карусель фотографий"
+        onPointerDown={startStagePress} onPointerMove={trackStagePress} onPointerUp={finishStagePress}
+        onPointerCancel={() => { stagePress.current = undefined; }}
+        onClick={event => {
+          const press = stagePress.current;
+          stagePress.current = undefined;
+          if (event.target !== event.currentTarget || !press?.backdrop || press.moved) return;
+          const cards = event.currentTarget.querySelectorAll('.ed-inspect-cover:not([aria-hidden=true])');
+          const inCardBand = Array.from(cards).some(card => {
+            const { top, bottom } = card.getBoundingClientRect();
+            return event.clientY >= top && event.clientY <= bottom;
+          });
+          if (!inCardBand) returnToBoard();
+        }}>
         {frames.map(({ frame, photoIndex }) => <InspectCover key={photos[photoIndex].itemId} photo={photos[photoIndex]}
           distance={frame - position} active={frame === center} fadeDistance={fadeDistance}
           settled={frame === position && photoIndex === index} choose={() => {
@@ -274,19 +479,19 @@ export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit
             if (frame === center) togglePure();
           }} />)}
       </div>
-      <div className="ed-inspect-caption">
-        <p title={photo.name} aria-live="polite">{photo.name}</p>
-        {photoActions}
+      <div className="ed-inspect-bottom">
+        <div className="ed-inspect-stack">
+          <div className="ed-inspect-caption">
+            <p title={photo.name} aria-live="polite">{photo.name}</p>
+            {photoActions}
+          </div>
+          {transport}
+        </div>
+        <CoverFlowClose close={returnToBoard} animated={visual.airDissolve} limitDensity={visual.rendering !== 'maximum'} />
       </div>
     </div>}
-    <footer><button className="ed-link" disabled={photos.length < 2} onClick={() => step(-1)} aria-label="Предыдущее фото"><ArrowLeft size={15} /> Пред</button>
-      <input type="range" min={0} max={photos.length - 1} value={index} aria-label="Кадр в подборке"
-        onChange={event => {
-          const target = animation.current.target;
-          const delta = Number(event.currentTarget.value) - wrapFrame(target, photos.length);
-          goTo(target + delta);
-        }} />
-      <button className="ed-link" disabled={photos.length < 2} onClick={() => step(1)} aria-label="Следующее фото">След <ArrowRight size={15} /></button></footer>
+    {toolsOpen && transport}
+
     </>}
   </div>;
 }

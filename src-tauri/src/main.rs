@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipping;
 mod thumbnails;
 
 use serde::Serialize;
@@ -127,6 +128,47 @@ async fn scan_image_folder(path: String) -> Result<FolderScan, String> {
 }
 
 #[tauri::command]
+async fn move_files_to_trash(paths: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut deleted = Vec::new();
+        for input in paths {
+            let path = Path::new(&input);
+            if !path.is_absolute() || !is_image(path) {
+                continue;
+            }
+            let Ok(metadata) = fs::symlink_metadata(path) else {
+                continue;
+            };
+            if !metadata.is_file() || metadata.file_type().is_symlink() {
+                continue;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    continue;
+                }
+            }
+            let valid_image = image::ImageReader::open(path)
+                .and_then(image::ImageReader::with_guessed_format)
+                .ok()
+                .and_then(|reader| reader.into_dimensions().ok())
+                .is_some_and(|(width, height)| width > 0 && height > 0);
+            if !valid_image {
+                continue;
+            }
+            if trash::delete(path).is_ok() {
+                deleted.push(input);
+            }
+        }
+        Ok(deleted)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 fn launch_image_path() -> Option<String> {
     std::env::args_os()
         .skip(1)
@@ -145,8 +187,14 @@ fn main() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(clipping::setup)
         .invoke_handler(tauri::generate_handler![
+            clipping::save_image_bytes_to_folder,
+            clipping::download_image_to_folder,
+            clipping::sync_clip_targets,
+            clipping::read_project_clip,
             scan_image_folder,
+            move_files_to_trash,
             launch_image_path,
             thumbnails::get_thumbnail
         ])

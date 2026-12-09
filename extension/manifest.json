@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "SketchBox Clipper",
+  "version": "0.1.0",
+  "description": "Сохраняйте фото с веб-страниц в SketchBox Viewer.",
+  "permissions": ["contextMenus", "storage", "activeTab"],
+  "host_permissions": ["http://127.0.0.1:47821/*", "<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "SketchBox Clipper" },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "content_scripts": [{
+    "matches": ["<all_urls>"],
+    "js": ["image-bytes.js", "content.js"],
+    "all_frames": true,
+    "match_origin_as_fallback": true
+  }]
+}

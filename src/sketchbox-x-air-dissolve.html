@@ -1,0 +1,38 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SketchBox / Sculptural X</title><style>*{box-sizing:border-box}body{margin:0;background:#f2f0ec;color:#625f59;font:13px system-ui,sans-serif}main{max-width:900px;margin:auto;padding:34px 24px}header{display:flex;justify-content:space-between;font-size:10px;letter-spacing:2px;border-bottom:1px solid #d6d2ca;padding-bottom:18px}h1{font-size:24px;font-weight:400;letter-spacing:-.6px;margin:30px 0 8px}p{color:#77746e;line-height:1.5}.samples{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;margin:24px 0;background:#d8d5cf}.sample{text-align:center;background:#f2f0ec;padding:10px 8px 22px}.sample canvas{display:block;width:100%;max-width:220px;aspect-ratio:1;margin:auto}.label{font-size:10px;letter-spacing:1.4px}.desc{font-size:11px;color:#87837b;margin-top:6px}.live{border-top:1px solid #d6d2ca;padding-top:24px;text-align:center}.target{border:0;background:transparent;padding:0;width:168px;height:168px;cursor:pointer;touch-action:manipulation;display:block;margin:0 auto}.target canvas{width:100%;height:100%;display:block}.target:focus-visible{outline:1px solid #a8a49c;border-radius:4px}.controls{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:14px}.controls button{background:transparent;border:1px solid #c9c5bd;border-radius:5px;color:#625f59;padding:8px 12px;cursor:pointer;font:inherit}.controls button:hover{background:#e9e6e0}.status{font-size:11px;min-height:18px}.small{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:16px;font-size:11px}.small canvas{width:112px;height:112px}@media(max-width:480px){main{padding:20px 12px}.desc{font-size:10px}header{letter-spacing:1px}}</style><main><header><span>SKETCHBOX / MOTION STUDY</span><span>SCULPTURAL X / 04</span></header><h1>Air Dissolve</h1><p>Default и Hover без изменений. При нажатии зерно мягко сдувается наружу.</p><div class="samples" id="samples"><div class="sample"><canvas id="d"></canvas><div class="label">01 / DEFAULT</div><div class="desc">Тонкий центр, светлые концы</div></div><div class="sample"><canvas id="h"></canvas><div class="label">02 / HOVER</div><div class="desc">Микрозерно вместо границ</div></div><div class="sample"><canvas id="p"></canvas><div class="label">03 / PRESS</div><div class="desc">Лёгкое рассеивание · 100 мс</div></div></div><section class="live"><div class="label">INTERACTIVE PREVIEW</div><button class="target" id="target" aria-label="Проверить кнопку закрытия"><canvas id="live"></canvas></button><div class="status" id="status">Наведи курсор, затем нажми</div><div class="controls"><button id="default">Default</button><button id="hover">Hover</button><button id="press">▶ Air Dissolve</button><button id="slow">Скорость: 1×</button></div><div class="small"><canvas id="small"></canvas><span>Приблизительный размер<br>в интерфейсе: X ≈ 38 px</span></div></section></main><script>
+(()=>{
+const N=384,L=112,NN=N*N,clamp=v=>Math.max(0,Math.min(1,v));
+function sm(a,b,x){const z=clamp((x-a)/(b-a));return z*z*(3-2*z)}
+const A=new Float32Array(NN),B=new Float32Array(NN),R=new Float32Array(NN),G=new Float32Array(NN);
+let seed=3817;function rnd(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+for(let y=0;y<N;y++)for(let x=0;x<N;x++){let i=y*N+x,px=(x+.5)/N*L-L/2,py=(y+.5)/N*L-L/2;A[i]=Math.abs((px+py)*Math.SQRT1_2);B[i]=Math.abs((px-py)*Math.SQRT1_2);R[i]=Math.hypot(px,py);G[i]=rnd()+rnd()-1;}
+function arm(a,b,g,h){const fade=1-sm(8,27,a),edge=sm(9,22,a);const clean=(1-sm(.17,.52,b))*(.62-.23*sm(0,20,a))*fade;const tip=.04*Math.exp(-Math.pow(b/(.55+.65*edge),2))*edge*fade;const def=clean+tip*(1+g*.85);const outward=sm(2.8,19,a),width=.44+outward*6.6;const soft=Math.exp(-1.5*Math.pow(b/width,2))*(1-sm(12,33,a))*(.32-.15*outward)*sm(2.5,8,a);const core=(1-sm(.15,.53,b))*(1-sm(3,9,a))*.64;return Math.max(0,def*(1-h)+(soft+core)*h);}
+function make(id){const c=document.getElementById(id);c.width=N;c.height=N;const ctx=c.getContext('2d');return {ctx,im:ctx.createImageData(N,N)}}
+const d=make('d'),h=make('h'),p=make('p'),live=make('live'),small=make('small');
+function draw(t,hover,press){
+const data=t.im.data,q=clamp(press),release=1-Math.pow(1-q,2),spread=1+.60*release,fade=Math.pow(1-q,2.1);
+for(let i=0;i<NN;i++){
+let a=A[i],b=B[i],r=R[i],g=G[i];
+// Only transform the existing field; no new circular glow.
+if(q>0){a/=spread;b/=spread;}
+let tone=Math.max(arm(a,b,g,hover),arm(b,a,g,hover));
+tone+=g*.24*hover*sm(.003,.105,tone)*(1-tone*.6)*sm(3,12,r);
+if(q>0){
+ const loosen=sm(0,.3,q);
+ const erosion=1-.55*loosen*(1-sm(-.5,.7,g));
+ const center=1-.85*sm(0,.24,q)*(1-sm(2,13,r));
+ tone*=fade*erosion*center;
+}
+tone=clamp(tone);const k=i*4;data[k]=242-145*tone;data[k+1]=240-143*tone;data[k+2]=236-139*tone;data[k+3]=255;
+}t.ctx.putImageData(t.im,0,0);}
+draw(d,0,0);draw(h,1,0);draw(p,1,.25);draw(live,0,0);draw(small,0,0);
+const btn=document.getElementById('target'),status=document.getElementById('status');let v=0,target=0,pulse=-1,raf=0,last=0,speedMode=1,source=1,hidden=false;
+function tick(now){const dt=last?Math.min(50,now-last):16;last=now;
+if(pulse>=0){const q=clamp((now-pulse)/(400*speedMode));draw(live,source,q);if(q>=1){pulse=-1;hidden=true;status.textContent='Рассеивание завершено · повтори или выбери состояние';}}
+else if(!hidden){const speed=target>v?380:290;v+=Math.sign(target-v)*Math.min(Math.abs(target-v),dt/speed);draw(live,sm(0,1,v),0);}
+if(pulse>=0||(!hidden&&Math.abs(v-target)>.001))raf=requestAnimationFrame(tick);else{raf=0;last=0;}}
+function wake(){if(!raf)raf=requestAnimationFrame(tick)}
+function set(t,force=false){if(pulse>=0&&!force)return;if(force)pulse=-1;hidden=false;target=t;status.textContent=t?'Hover · границы растворяются':'Default · тонкий неподвижный X';wake()}
+function press(force=false){source=force||hidden?1:sm(0,1,v);pulse=performance.now();hidden=false;status.textContent='Press · зерно рассеивается в воздухе';wake()}
+btn.addEventListener('pointerenter',()=>set(1));btn.addEventListener('pointerleave',()=>set(0));btn.addEventListener('focus',()=>set(1));btn.addEventListener('blur',()=>set(0));btn.addEventListener('pointerdown',e=>{if(e.button===0)press()});btn.addEventListener('click',e=>{if(e.detail===0)press()});document.getElementById('default').onclick=()=>set(0,true);document.getElementById('hover').onclick=()=>set(1,true);document.getElementById('press').onclick=()=>press(true);document.getElementById('slow').onclick=e=>{speedMode=speedMode===1?3:1;e.currentTarget.textContent=speedMode===1?'Скорость: 1×':'Скорость: ⅓×';};
+window.renderStudy=(q)=>draw(p,1,q);
+})();</script></html>

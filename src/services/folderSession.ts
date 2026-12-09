@@ -5,13 +5,17 @@ type Entry = { name: string } & (
   { kind: 'file'; getFile(): Promise<File> } |
   { kind: 'directory'; values(): AsyncIterable<Entry> }
 );
-type Directory = Extract<Entry, { kind: 'directory' }>;
+type Directory = Extract<Entry, { kind: 'directory' }> & {
+  getFileHandle?: FileSystemDirectoryHandle['getFileHandle'];
+};
 export type FolderSession = {
   id: string;
   name: string;
   document: MoodboardDocument;
   folders: { id: string; depth: number }[];
   initialPhotoId?: string;
+  rootPath?: string;
+  importPhoto?: (boardId: string, file: File) => Promise<BoardItem>;
   release: () => void;
 };
 
@@ -40,21 +44,21 @@ function fromDropEntry(entry: FileSystemEntry): Entry {
 }
 
 export function droppedDirectory(transfer: DataTransfer): Promise<Directory | undefined> | undefined {
-  for (const item of transfer.items) {
-    if (item.kind !== 'file') continue;
-    const entry = item.webkitGetAsEntry?.();
-    if (entry?.isDirectory) return Promise.resolve(fromDropEntry(entry) as Directory);
-  }
-  // Capture handles synchronously while the drop event still grants access.
-  const candidates = [...transfer.items].filter(item => item.kind === 'file' && !item.webkitGetAsEntry?.() && !item.getAsFile());
-  const handles = candidates.flatMap(item => {
+  const items = [...transfer.items].filter(item => item.kind === 'file');
+  const entries = items.map(item => item.webkitGetAsEntry?.());
+  const directoryEntry = entries.find(entry => entry?.isDirectory);
+  // Read handles while the drop event still grants access. Use the legacy entry when
+  // the browser cannot return a writable directory handle.
+  const handles = items.flatMap((item, index) => {
+    if (entries[index]?.isFile || (!entries[index] && item.getAsFile())) return [];
     const getHandle = (item as DataTransferItem & { getAsFileSystemHandle?: () => Promise<Entry | null> }).getAsFileSystemHandle;
-    return getHandle ? [getHandle.call(item)] : [];
+    return getHandle ? [getHandle.call(item).catch(() => null)] : [];
   });
-  const files = directoryFromFiles([...transfer.files].filter(file => imageName.test(file.name)));
+  const fallback = directoryEntry ? fromDropEntry(directoryEntry) as Directory
+    : directoryFromFiles([...transfer.files].filter(file => imageName.test(file.name)));
   if (handles.length) return Promise.all(handles).then(entries =>
-    entries.find((entry): entry is Directory => entry?.kind === 'directory') ?? files);
-  if (files) return Promise.resolve(files);
+    entries.find((entry): entry is Directory => entry?.kind === 'directory') ?? fallback);
+  if (fallback) return Promise.resolve(fallback);
 }
 
 export function directoryFromFiles(files: File[]): Directory | undefined {
@@ -94,10 +98,40 @@ export async function readFolder(root: Directory, signal: AbortSignal, showRoot:
     id: crypto.randomUUID(), name: root.name, document, folders,
     release: () => { for (const url of urls) URL.revokeObjectURL(url); urls.clear(); },
   };
+  const directories = new Map<string, Directory>();
+  function makePhoto(file: File): BoardItem {
+    const source = URL.createObjectURL(file);
+    urls.add(source);
+    return { id: crypto.randomUUID(), kind: 'photo', source, sourceName: file.name.slice(0, 180),
+      text: '', x: 0, y: 0, width: 220, height: 165, addedAt: file.lastModified || undefined };
+  }
+  session.importPhoto = async (boardId, file) => {
+    const directory = directories.get(boardId);
+    if (!directory) throw new Error('Folder is no longer open');
+    if (!directory.getFileHandle) return makePhoto(file);
+    const names = new Set<string>();
+    for await (const entry of directory.values()) names.add(entry.name.toLowerCase());
+    const dot = file.name.lastIndexOf('.');
+    const stem = dot > 0 ? file.name.slice(0, dot) : file.name;
+    const extension = dot > 0 ? file.name.slice(dot) : '';
+    let name = file.name;
+    for (let suffix = 2; names.has(name.toLowerCase()); suffix++) name = stem + ' (' + suffix + ')' + extension;
+    const handle = await directory.getFileHandle(name, { create: true });
+    const stream = await handle.createWritable();
+    try {
+      await stream.write(file);
+      await stream.close();
+    } catch (error) {
+      await stream.abort().catch(() => {});
+      throw error;
+    }
+    return makePhoto(await handle.getFile());
+  };
   let rootShown = false;
   async function scan(directory: Directory, depth: number) {
     signal.throwIfAborted();
     const id = crypto.randomUUID();
+    directories.set(id, directory);
     const page = newMoodboardPage(id, depth ? directory.name : 'Корень');
     document.sets.push(id);
     document.boards[id] = page;
@@ -110,13 +144,7 @@ export async function readFolder(root: Directory, signal: AbortSignal, showRoot:
         const file = await entry.getFile().catch(() => undefined);
         signal.throwIfAborted();
         if (!file) continue;
-        const source = URL.createObjectURL(file);
-        urls.add(source);
-        const item: BoardItem = {
-          id: crypto.randomUUID(), kind: 'photo', source, sourceName: file.name.slice(0, 180),
-          text: '', x: 0, y: 0, width: 220, height: 165, addedAt: file.lastModified || undefined,
-        };
-        page.items.push(item);
+        page.items.push(makePhoto(file));
       }
     } catch (error) {
       if (depth === 0 || signal.aborted) throw error;

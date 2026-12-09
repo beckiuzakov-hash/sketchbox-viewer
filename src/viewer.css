@@ -14,7 +14,14 @@ fieldset { margin:0; border:0; }
 .viewer-start h1 { font:normal 38px Georgia,serif; }
 .viewer-file-drag {
   position:fixed; inset:0; z-index:200; pointer-events:none;
-  background:#18181712; box-shadow:inset 0 0 0 1px #18181740;
+  display:grid; place-items:center; padding:24px; background:#18181760;
+}
+.viewer-file-drag::before {
+  content:""; position:absolute; inset:12px; border:1px solid #f2f0ec;
+}
+.viewer-file-drag span {
+  max-width:min(100%, 36rem); padding:14px 22px; border:1px solid #f2f0ec66;
+  background:#181817; color:#f2f0ec; font:18px/1.3 var(--ed-serif, Georgia, serif); overflow-wrap:anywhere;
 }
 .viewer-notice {
   position:fixed; z-index:100; right:16px; bottom:16px; max-width:min(95%,380px);
