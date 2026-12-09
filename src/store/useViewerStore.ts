@@ -165,7 +165,7 @@ export function startViewer() {
     const projects = ordered(await db.getAll('projects'));
     useViewerStore.setState({ projects });
     if (!projects.length) {
-      await useViewerStore.getState().createProject('Проект 1');
+      useViewerStore.setState({ ready: true });
       return;
     }
     const requested = new URLSearchParams(location.search).get('projectId') ?? readPreference<string | null>(ACTIVE_KEY, null);

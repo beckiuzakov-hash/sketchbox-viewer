@@ -14,7 +14,7 @@ import { VirtualMasonry, type MasonryHandle } from './VirtualMasonry';
 import { useDesktopThumbnail } from './useDesktopThumbnail';
 import { COLOR_MATCH_THRESHOLD, extractPhotoColors, hexToLab, photoColorScore, representativeColors } from '../../services/colorMatcher';
 import { avatarColor, boardThreads, MoodAvatar, useMoodboardRoster, useSeenMessages } from './MoodboardActivity';
-import { EditorialIndex, type CoverEntry } from './EditorialIndex';
+import { EditorialIndex, ProjectsMenu, type CoverEntry } from './EditorialIndex';
 import { editorialTextures } from './stippleNoise';
 import { useTactileAudio } from './tactileAudio';
 import { packBoardPhotos, photoCaption, photoTitle, readPhotoAspect, unplacedPhotos } from './photoLayout';
@@ -38,12 +38,12 @@ function photoPreview(collection: BoardItem[], index: number): Preview {
   })) };
 }
 
-export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSettings, versionPill }: {
+export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFolder, appSettings }: {
   folder?: FolderSession;
+  recentFolders: CoverEntry[];
   openFolder: () => void;
   closeFolder: () => void;
   appSettings: ReactNode;
-  versionPill: ReactNode;
 }) {
   const projects = useViewerStore(s => s.projects);
   const project = useViewerStore(s => s.projects.find(item => item.id === s.activeId));
@@ -59,8 +59,8 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
   }, [folder, folderFavorites, projectData]);
   const readOnly = !!folder || !project;
   const profile = useViewerStore(s => s.profile);
-  const saveStatus = useViewerStore(s => s.saveStatus);
-  const [indexOpen, setIndexOpen] = useState(() => !folder && new URLSearchParams(location.search).get('mood') !== 'board');
+  const [indexOpen, setIndexOpen] = useState(() => !folder && (!project || new URLSearchParams(location.search).get('mood') !== 'board'));
+  const [browseArchive, setBrowseArchive] = useState(false);
   const [masonry, setMasonry] = useState(() => !!folder || new URLSearchParams(location.search).get('layout') !== 'free');
   const [columns, setColumns] = useState<2 | 3 | 4>();
   const [responsiveColumns, setResponsiveColumns] = useState(defaultColumns);
@@ -70,10 +70,11 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
     return () => window.removeEventListener('resize', resize);
   }, []);
   const coverOpening = useRef(false);
-  const textures = useMemo(() => editorialTextures() as CSSProperties, []);
+  const textures = useMemo(() => editorialTextures() as CSSProperties & ReturnType<typeof editorialTextures>, []);
   const audio = useTactileAudio();
   const [preferences, savePreferences] = useMoodboardPreferences();
   const { keys, swapSelection } = preferences;
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const gridColumns = columns ?? responsiveColumns;
   function changeLayout(next: boolean) {
     if (!folder) {
@@ -101,6 +102,9 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
   const repairedBoards = useRef(new Set<string>());
   const page = data.boards[path[path.length - 1]];
   const background = page.background ?? DEFAULT_BOARD_BACKGROUND;
+  const settingsDrawer = <MoodboardSettings background={background} readOnly={false} audio={audio}
+    preferences={preferences} save={savePreferences} appSettings={appSettings} grainTile={textures['--charcoal-grain']} open={settingsOpen}
+    onOpenChange={setSettingsOpen} change={next => editPage(board => ({ ...board, background: next }))} />;
   const boardId = page.id;
   const [selected, setSelected] = useState<string[]>([]);
   const [chat, setChat] = useState(() => !!folder || !window.matchMedia('(max-width: 780px)').matches);
@@ -200,12 +204,12 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
   const canCrop = !readOnly && one?.kind === 'photo' && !one.locked;
   const canPack = !readOnly && !masonry;
   const entries = useMemo(() => {
-    const cover = data.boards[data.sets[0]].items.find(item => item.kind === 'photo')?.source;
+    const cover = projectData.boards[projectData.sets[0]]?.items.find(item => item.kind === 'photo')?.source;
     return projects.map((entry): CoverEntry => ({
       id: entry.id, title: entry.name, image: (entry.id === project?.id ? cover : undefined) || entry.thumbnailDataUrl || undefined,
-      subtitle: entry.photoCount.toLocaleString('ru') + ' фото',
+      subtitle: 'Проект · ' + entry.photoCount.toLocaleString('ru') + ' фото',
     }));
-  }, [data, project?.id, projects]);
+  }, [projectData, project?.id, projects]);
   const inspectItem = photos.find(item => item.id === preview?.photos[preview.index]?.itemId);
   const inspectSet = data.boards['set-a'] ?? data.boards[data.sets[1]];
   const inSetA = Boolean(inspectItem && (boardId === inspectSet?.id || inspectSet?.items.some(item => item.kind === 'photo' &&
@@ -223,8 +227,13 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
   async function openCover(entry: CoverEntry) {
     if (coverOpening.current) return;
     if (entry.id === project?.id) {
-      navigate([data.sets[0]]);
-      setIndexOpen(false);
+      if (folder) {
+        updateBoardUrl(projectData.sets[0], entry.id);
+        closeFolder();
+      } else {
+        navigate([data.sets[0]]);
+        setIndexOpen(false);
+      }
       return;
     }
     coverOpening.current = true;
@@ -232,6 +241,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
     try {
       updateBoardUrl('room', entry.id);
       await useViewerStore.getState().openProject(entry.id);
+      if (folder) closeFolder();
     } catch {
       history.replaceState(history.state, '', previous);
       useViewerStore.getState().notify('Не удалось открыть проект.');
@@ -245,9 +255,11 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
     coverOpening.current = true;
     const previous = location.href;
     try {
-      updateBoardUrl();
+      updateBoardUrl('room');
       await useViewerStore.getState().createProject(name);
-      updateBoardUrl(undefined, useViewerStore.getState().activeId ?? undefined);
+      const state = useViewerStore.getState();
+      updateBoardUrl(state.moodboard?.sets[0], state.activeId ?? undefined);
+      if (folder) closeFolder();
     } catch {
       history.replaceState(history.state, '', previous);
       useViewerStore.getState().notify('Не удалось создать проект.');
@@ -545,7 +557,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
   useEffect(() => {
     if (indexOpen) return;
     const handle = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || textTarget(e.target) || document.querySelector('dialog[open], [data-board-settings][open]')) return;
+      if (e.defaultPrevented || textTarget(e.target) || document.querySelector('dialog[open], [data-board-settings][data-open=true]')) return;
       const undoKey = e.code === keys.undo;
       const redoKey = e.code === keys.redo;
       if (!readOnly && !cropItem && !e.altKey && (e.ctrlKey || e.metaKey) && (undoKey || redoKey)) {
@@ -575,7 +587,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
       if (e.key === 'Delete' && selection.length && !readOnly) { e.preventDefault(); deleteSelected(); }
     };
     const paste = (e: ClipboardEvent) => {
-      if (readOnly || preview || cropItem || document.querySelector('dialog[open], [data-board-settings][open]')) return;
+      if (readOnly || preview || cropItem || document.querySelector('dialog[open], [data-board-settings][data-open=true]')) return;
       const files = [...e.clipboardData?.files ?? []].filter(file => file.type.startsWith('image/'));
       if (!files.length) return;
       e.preventDefault();
@@ -592,9 +604,9 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
     : visibleItems.map(item => transformed(item, gesture.current, drag));
   const itemMap = new Map(moving.map(item => [item.id, item]));
   const pan = gesture.current?.mode === 'pan' && drag ? drag : { x: 0, y: 0 };
-  if (indexOpen) return <EditorialIndex entries={entries} style={textures}
+  if (indexOpen) return <EditorialIndex projects={entries} recentFolders={recentFolders} style={textures} browseArchive={browseArchive}
     open={entry => void openCover(entry)} create={() => void createCoverProject()} openFolder={openFolder} current={project?.id}
-    appSettings={appSettings} versionPill={versionPill} />;
+    settings={settingsDrawer} />;
 
   const threads = data.sets.flatMap(root => boardThreads(data, root));
   const selectedPhotos = selection.filter(item => item.kind === 'photo' && !item.locked);
@@ -696,7 +708,7 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
   return <div className="mood-workspace ed-board" data-folder={!!folder} style={textures}>
     <header className="mood-header">
       <nav className="mood-breadcrumbs" aria-label="Путь к доске">
-        <button onClick={() => { updateBoardUrl(); if (folder) closeFolder(); else setIndexOpen(true); }} title="К архиву проектов">
+        <button onClick={() => { updateBoardUrl(); if (folder) closeFolder(); else { setBrowseArchive(false); setIndexOpen(true); } }} title="На главный экран">
           <ArrowLeft size={16} /><span>{folder?.name ?? project?.name ?? 'Проект'}</span>
         </button>
         {path.map((id, i) => <span key={id}><ChevronRight size={13} /><button aria-current={i === path.length - 1 ? 'page' : undefined}
@@ -707,10 +719,14 @@ export function MoodboardWorkspace({ folder, openFolder, closeFolder, appSetting
         <button type="button" aria-pressed={!masonry} onClick={() => changeLayout(false)}>Холст</button>
       </div>
       <div className="mood-header-actions">
-        {versionPill}
-        <MoodboardSettings background={background} readOnly={readOnly} audio={audio} preferences={preferences} save={savePreferences} appSettings={appSettings}
-          change={next => editPage(board => ({ ...board, background: next }))} />
-        {!folder && <span className="viewer-status" aria-live="polite">{saveStatus === 'saved' ? 'Сохранено' : saveStatus === 'saving' ? 'Сохраняем…' : 'Ошибка сохранения'}</span>}
+        <button type="button" className="ed-header-action" onClick={openFolder}>Открыть папку</button>
+        <ProjectsMenu entries={entries} current={project?.id} open={entry => void openCover(entry)}
+          create={() => void createCoverProject()} archive={() => {
+            updateBoardUrl();
+            setBrowseArchive(true);
+            setIndexOpen(true);
+          }} />
+        {settingsDrawer}
         {!folder && <button type="button" className="ed-header-action" title="Имя автора" onClick={() => {
           const name = window.prompt('Имя автора для новых заметок и фото', author);
           if (name) useViewerStore.getState().setProfileName(name);

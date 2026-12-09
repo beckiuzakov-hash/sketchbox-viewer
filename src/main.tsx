@@ -9,8 +9,44 @@ import { startViewer, useViewerStore } from './store/useViewerStore';
 import { directoryFromFiles, droppedDirectory, pickDirectory, readFolder, type FolderSession } from './services/folderSession';
 import './viewer.css';
 import { MoodboardWorkspace } from './components/moodboard/MoodboardWorkspace';
+import type { CoverEntry } from './components/moodboard/EditorialIndex';
 
 const desktop = isTauri();
+const lastFolderKey = 'sketchbox-viewer:last-desktop-folder';
+const recentFolderKey = 'sketchbox-viewer:recent-desktop-folders';
+const recentFolderLimit = 12;
+type FolderSummary = { name: string; count: number; image?: string };
+type DesktopRecent = FolderSummary & { path: string };
+type BrowserDirectory = NonNullable<Awaited<ReturnType<typeof pickDirectory>>>;
+
+function summarizeFolder(session: FolderSession): FolderSummary {
+  let count = 0;
+  let image: string | undefined;
+  for (const page of Object.values(session.document.boards)) {
+    for (const item of page.items) {
+      if (item.kind !== 'photo') continue;
+      count++;
+      if (item.desktopImage) image ??= item.source;
+    }
+  }
+  return { name: session.name, count, image };
+}
+
+function readRecentDesktopFolders(): DesktopRecent[] {
+  try {
+    const recent: unknown = JSON.parse(localStorage.getItem(recentFolderKey) ?? '[]');
+    if (Array.isArray(recent)) return recent.filter((item): item is DesktopRecent =>
+      item && typeof item.path === 'string' && typeof item.name === 'string' &&
+      Number.isSafeInteger(item.count) && (item.image === undefined || typeof item.image === 'string')
+    ).slice(0, recentFolderLimit);
+  } catch { /* Storage may be unavailable. */ }
+  return [];
+}
+
+function lastDesktopFolder() {
+  try { return localStorage.getItem(lastFolderKey); }
+  catch { return null; }
+}
 
 function Viewer() {
   const ready = useViewerStore(state => state.ready);
@@ -19,7 +55,11 @@ function Viewer() {
   const notify = useViewerStore(state => state.notify);
   const desktopControls = useDesktopControls(desktop, notify);
   const [folder, setFolder] = useState<FolderSession>();
+  const [restoringFolder, setRestoringFolder] = useState(desktop);
   const [fallback, setFallback] = useState(false);
+  const [fileDrag, setFileDrag] = useState(false);
+  const [desktopRecents, setDesktopRecents] = useState(() => desktop ? readRecentDesktopFolders() : []);
+  const [browserRecents, setBrowserRecents] = useState<(FolderSummary & { id: string; directory: BrowserDirectory })[]>([]);
   const directoryInput = useRef<HTMLInputElement | null>(null);
   const request = useRef<AbortController>();
   const current = useRef<FolderSession>();
@@ -38,7 +78,13 @@ function Viewer() {
       const selected = path ?? await pickDesktopFolder();
       if (!selected || operation.signal.aborted) return;
       const next = await readDesktopFolder(selected, operation.signal);
-      if (!operation.signal.aborted) updateFolder(next);
+      if (!operation.signal.aborted) {
+        updateFolder(next);
+        const recent = { ...summarizeFolder(next), path: next.rootPath };
+        setDesktopRecents(previous => [recent, ...previous.filter(entry => entry.path !== recent.path)].slice(0, recentFolderLimit));
+        try { localStorage.setItem(lastFolderKey, next.rootPath); }
+        catch { /* Storage may be unavailable; the folder is still open. */ }
+      }
     } catch {
       if (!operation.signal.aborted) notify('Не удалось открыть папку или изображение.');
     }
@@ -67,6 +113,8 @@ function Viewer() {
         return;
       }
       updateFolder(next);
+      const recent = { ...summarizeFolder(next), id: next.id, directory };
+      setBrowserRecents(previous => [recent, ...previous.filter(entry => entry.directory !== directory)].slice(0, recentFolderLimit));
     } catch (error) {
       if (operation.signal.aborted) return;
       const name = error instanceof DOMException ? error.name : '';
@@ -80,13 +128,19 @@ function Viewer() {
   }, [notify, updateFolder]);
 
   useEffect(() => {
+    if (!desktop || !desktopRecents.length) return;
+    try { localStorage.setItem(recentFolderKey, JSON.stringify(desktopRecents)); }
+    catch { /* Recent folders remain available for this session. */ }
+  }, [desktopRecents]);
+
+  useEffect(() => {
     if (desktop) {
       let active = true;
       let unlisten: (() => void) | undefined;
-      let dropped = false;
       void getCurrentWebview().onDragDropEvent(({ payload }) => {
-        if (active && payload.type === 'drop' && payload.paths[0]) {
-          dropped = true;
+        if (!active) return;
+        setFileDrag(payload.type === 'enter' || payload.type === 'over');
+        if (payload.type === 'drop' && payload.paths[0]) {
           void openDesktopFolder(payload.paths[0]);
         }
       }).then(stop => {
@@ -95,11 +149,13 @@ function Viewer() {
       }).catch(() => {
         if (active) notify('Перетаскивание файлов недоступно.');
       });
-      void invoke<string | null>('launch_image_path').then(path => {
-        if (active && path && !dropped && !request.current) void openDesktopFolder(path);
-      }).catch(() => {
-        if (active) notify('Не удалось прочитать путь к изображению.');
-      });
+      void (async () => {
+        const launchPath = await invoke<string | null>('launch_image_path').catch(() => null);
+        if (!active) return;
+        const path = launchPath || lastDesktopFolder();
+        if (path && !request.current) await openDesktopFolder(path);
+        if (active) setRestoringFolder(false);
+      })();
       return () => {
         active = false;
         unlisten?.();
@@ -110,20 +166,32 @@ function Viewer() {
       if (!event.dataTransfer?.types.includes('Files')) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
+      setFileDrag(true);
+    }
+    function dragLeave(event: DragEvent) {
+      if (!event.relatedTarget) clearFileDrag();
+    }
+    function clearFileDrag() {
+      setFileDrag(false);
     }
     function drop(event: DragEvent) {
       const transfer = event.dataTransfer;
       if (!transfer?.types.includes('Files')) return;
       event.preventDefault();
+      clearFileDrag();
       const directory = droppedDirectory(transfer);
       if (!directory) return;
       event.stopPropagation();
       void openFolder(() => directory);
     }
     window.addEventListener('dragover', dragOver, true);
+    window.addEventListener('dragleave', dragLeave, true);
+    window.addEventListener('blur', clearFileDrag);
     window.addEventListener('drop', drop, true);
     return () => {
       window.removeEventListener('dragover', dragOver, true);
+      window.removeEventListener('dragleave', dragLeave, true);
+      window.removeEventListener('blur', clearFileDrag);
       window.removeEventListener('drop', drop, true);
       request.current?.abort();
       current.current?.release();
@@ -132,6 +200,15 @@ function Viewer() {
   useEffect(() => {
     void startViewer().catch(() => notify('Хранилище проектов недоступно. Разрешите IndexedDB и обновите страницу.'));
   }, [notify]);
+  function folderCover(folder: FolderSummary, id: string, reopen: () => void): CoverEntry {
+    return {
+      id: 'folder:' + id, title: folder.name, subtitle: 'Папка · ' + folder.count.toLocaleString('ru') + ' фото',
+      image: folder.image, reopen,
+    };
+  }
+  const recentFolders = desktop
+    ? desktopRecents.map(entry => folderCover(entry, entry.path, () => void openDesktopFolder(entry.path)))
+    : browserRecents.map(entry => folderCover(entry, entry.id, () => void openFolder(() => Promise.resolve(entry.directory))));
   return <>
     <input ref={node => { directoryInput.current = node; node?.setAttribute('webkitdirectory', ''); }}
       type="file" multiple hidden onChange={event => {
@@ -139,14 +216,14 @@ function Viewer() {
         event.currentTarget.value = '';
         if (selected) void openFolder(() => Promise.resolve(selected));
       }} />
-    {ready ? <MoodboardWorkspace key={folder?.id ?? activeId} folder={folder}
+    {ready && !restoringFolder ? <MoodboardWorkspace key={folder?.id ?? activeId} folder={folder} recentFolders={recentFolders}
       openFolder={() => void (desktop ? openDesktopFolder() : openFolder(pickDirectory, true))}
-      appSettings={desktopControls.settings} versionPill={desktopControls.versionPill}
+      appSettings={desktopControls.settings}
       closeFolder={() => { request.current?.abort(); updateFolder(); }} /> : <main className="viewer-start" aria-live="polite">
-      <h1>SketchBox Viewer</h1><p>{notice || 'Открываем проекты…'}</p>
+      <h1>SketchBox Viewer</h1><p>{notice || (restoringFolder ? 'Открываем папку…' : 'Открываем проекты…')}</p>
     </main>}
     {desktopControls.banner}
-    {desktopControls.about}
+    {fileDrag && <div className="viewer-file-drag" aria-hidden="true" />}
     {ready && notice && <div className="viewer-notice" role="alert">
       {notice}{fallback && <button type="button" className="viewer-directory-fallback" onClick={() => directoryInput.current?.click()}><FolderOpen size={16} /> Выбрать папку</button>}<button type="button" aria-label="Закрыть уведомление" onClick={() => notify('')}><X size={16} /></button>
     </div>}

@@ -14,12 +14,13 @@ export async function pickDesktopFolder() {
   return open({ directory: true, multiple: false });
 }
 
-export async function readDesktopFolder(path: string, signal: AbortSignal): Promise<FolderSession> {
+export async function readDesktopFolder(path: string, signal: AbortSignal): Promise<FolderSession & { rootPath: string }> {
   const { folders, selectedPath } = await invoke<{ folders: DiskFolder[]; selectedPath?: string }>('scan_image_folder', { path });
   signal.throwIfAborted();
-  const session: FolderSession = {
+  const session: FolderSession & { rootPath: string } = {
     id: crypto.randomUUID(),
     name: folders[0].name,
+    rootPath: folders[0].path,
     document: { sets: [], boards: {} },
     folders: [],
     release: () => {},

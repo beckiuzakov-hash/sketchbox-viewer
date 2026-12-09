@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { ArrowLeft, ArrowRight, Minus, Plus } from 'lucide-react';
+import { FullscreenEdgeNavigation } from './FullscreenEdgeNavigation';
 
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
@@ -16,7 +17,7 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
   const image = useRef<HTMLImageElement>(null);
   const [view, setView] = useState(fit);
   const transform = useRef(fit);
-  const [hud, setHud] = useState(true);
+  const hud = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const hideTimer = useRef(0);
   const pointers = useRef(new Map<number, Point>());
@@ -26,11 +27,12 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
   const lastTap = useRef<{ point: Point; time: number }>();
   const hadPinch = useRef(false);
   const lastTouch = useRef(-Infinity);
-
   function showHud() {
-    setHud(true);
+    const controls = hud.current;
+    if (!controls) return;
+    if (controls.dataset.visible !== 'true') controls.dataset.visible = 'true';
     window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setHud(false), 2000);
+    hideTimer.current = window.setTimeout(() => { controls.dataset.visible = 'false'; }, 2000);
   }
 
   function apply(next: View) {
@@ -168,10 +170,19 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     lastTouch.current = time;
     const point = { x: event.clientX, y: event.clientY };
     const dx = point.x - start.point.x, dy = point.y - start.point.y;
-    if (canStep && start.zoom === 1 && transform.current.zoom === 1 && Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+    const elapsed = Math.max(1, time - start.time);
+    if (canStep && start.zoom <= 1.01 && transform.current.zoom <= 1.01 &&
+      Math.abs(dx) >= 32 && Math.abs(dx) > Math.abs(dy) * 1.4 &&
+      (Math.abs(dx) / elapsed >= .35 || Math.abs(dx) >= 55)) {
       lastTap.current = undefined;
       step(dx < 0 ? 1 : -1);
       return;
+    }
+    if (start.zoom <= 1.01 && transform.current.zoom <= 1.01 && time - start.time <= 350 && Math.abs(dx) <= 12) {
+      const width = viewport.current?.clientWidth ?? 0;
+      if (start.point.x <= width * .18 && canStep) { step(-1); return; }
+      if (start.point.x >= width * .82 && canStep) { step(1); return; }
+      if (start.point.x > width * .18 && start.point.x < width * .82) { close(); return; }
     }
     if (time - start.time > 350 || distance(point, start.point) > 12) { lastTap.current = undefined; return; }
     if (lastTap.current && time - lastTap.current.time <= 350 && distance(point, lastTap.current.point) < 32) {
@@ -192,8 +203,9 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
       {source ? <img ref={image} src={source} alt={name} draggable={false}
         style={{ transform: `translate3d(${view.x}px,${view.y}px,0) scale(${view.zoom})` }} />
         : failed && <p role="alert">Не удалось открыть фото.</p>}
+      <FullscreenEdgeNavigation viewport={viewport} disabled={!canStep || view.zoom > 1.01} step={step} />
     </div>
-    <div className="ed-photo-hud" data-visible={hud} aria-label="Управление полноэкранным просмотром"
+    <div ref={hud} className="ed-photo-hud" data-visible="true" aria-label="Управление полноэкранным просмотром"
       onPointerMove={showHud} onFocus={showHud}>
       <button type="button" aria-label="Предыдущее фото" disabled={!canStep} onClick={() => step(-1)}><ArrowLeft size={16} /></button>
       <button type="button" aria-label="Уменьшить" disabled={view.zoom <= 1} onClick={() => nudge(1 / 1.25)}><Minus size={15} /></button>

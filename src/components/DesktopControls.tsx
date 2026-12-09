@@ -5,7 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { version as packageVersion } from '../../package.json';
-import { ViewerAbout } from './ViewerAbout';
+import { viewerChangelog } from '../data/viewerChangelog';
 
 export function useDesktopControls(enabled: boolean, notify: (message: string) => void) {
   const [pinned, setPinned] = useState(false);
@@ -13,7 +13,6 @@ export function useDesktopControls(enabled: boolean, notify: (message: string) =
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(packageVersion);
   const [updateStatus, setUpdateStatus] = useState('');
-  const about = useRef<HTMLDialogElement>(null);
   const operation = useRef(false);
   const pinPending = useRef(false);
 
@@ -71,28 +70,32 @@ export function useDesktopControls(enabled: boolean, notify: (message: string) =
     }
   }
 
-  const openAbout = () => about.current?.showModal();
   const installButton = <button type="button" disabled={busy} onClick={() => void installUpdate()}>
     {busy ? 'Обновляем…' : 'Обновить и перезапустить'}
   </button>;
 
   return {
-    settings: <fieldset><legend>Приложение</legend>
-      {enabled && <button type="button" aria-pressed={pinned} onClick={() => void togglePin()}>
-        <Pin size={14} aria-hidden="true" /> Поверх окон
-      </button>}
-      <button type="button" aria-haspopup="dialog" onClick={openAbout}>О программе</button>
-    </fieldset>,
-    versionPill: <button type="button" className="viewer-version" aria-label={`О программе, версия ${version}`}
-      aria-haspopup="dialog" onClick={openAbout}>v{version}</button>,
-    about: <ViewerAbout dialog={about} version={version} updates={<div className="viewer-about-updates">
+    settings: <div className="viewer-app-settings">
+      <p className="viewer-settings-version">SketchBox Viewer <span>v{version}</span></p>
       <button type="button" disabled={!enabled || busy || !!update} onClick={() => void checkUpdates(true)}>
         Проверить обновления
       </button>
-      {update && <><span>Доступна версия v{update.version}</span>{installButton}</>}
-      {updateStatus && <p role="status">{updateStatus}</p>}
-      {!enabled && <p>Обновления доступны в приложении для Windows.</p>}
-    </div>} />,
+      {update && <div className="viewer-settings-update"><span>Доступна версия v{update.version}</span>{installButton}</div>}
+      {updateStatus && <p role="status" className="viewer-settings-status">{updateStatus}</p>}
+      {!enabled && <p className="viewer-settings-status">Обновления доступны в приложении для Windows.</p>}
+      {enabled && <button type="button" aria-pressed={pinned} onClick={() => void togglePin()}>
+        <Pin size={14} aria-hidden="true" /> Поверх окон
+      </button>}
+      <a target="_blank" rel="noreferrer"
+        href="https://github.com/beckiuzakov-hash/sketchbox-viewer#support-the-project">Поддержать проект ↗</a>
+      <section className="viewer-changelog" aria-labelledby="viewer-changelog-title">
+        <h3 id="viewer-changelog-title">История обновлений</h3>
+        {viewerChangelog.map(({ version: release, changes }) => <article key={release}>
+          <h4>v{release}{release === version && <span>Текущая версия</span>}</h4>
+          <ul>{changes.map(change => <li key={change}>{change}</li>)}</ul>
+        </article>)}
+      </section>
+    </div>,
     banner: enabled && update ? <aside className="viewer-update" aria-label="Обновление приложения">
       <span role="status">Доступна новая версия</span>
       {installButton}

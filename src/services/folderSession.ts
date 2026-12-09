@@ -51,13 +51,15 @@ export function droppedDirectory(transfer: DataTransfer): Promise<Directory | un
     const getHandle = (item as DataTransferItem & { getAsFileSystemHandle?: () => Promise<Entry | null> }).getAsFileSystemHandle;
     return getHandle ? [getHandle.call(item)] : [];
   });
+  const files = directoryFromFiles([...transfer.files].filter(file => imageName.test(file.name)));
   if (handles.length) return Promise.all(handles).then(entries =>
-    entries.find((entry): entry is Directory => entry?.kind === 'directory'));
+    entries.find((entry): entry is Directory => entry?.kind === 'directory') ?? files);
+  if (files) return Promise.resolve(files);
 }
 
 export function directoryFromFiles(files: File[]): Directory | undefined {
-  const name = files[0]?.webkitRelativePath.split('/')[0];
-  if (!name) return;
+  if (!files.length) return;
+  const name = files[0].webkitRelativePath.split('/')[0] || 'Фотографии';
   type FileTree = { entry: Directory; children: Map<string, FileTree>; files: File[] };
   function directory(name: string): FileTree {
     const children = new Map<string, FileTree>();

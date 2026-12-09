@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Settings } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Grid2X2, Info, Keyboard, Settings, Volume2, X } from 'lucide-react';
 import type { BoardBackground } from '../../types/moodboard';
 import { defaultKeys, keyChoices, keyLabel, type BoardKeys, type BoardPreferences } from './moodboardPreferences';
 import type { useTactileAudio } from './tactileAudio';
@@ -23,7 +24,7 @@ export function isDarkBoard(color: string) {
   return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722 < .23;
 }
 
-export function MoodboardSettings({ background, change, preferences, save, audio, readOnly, appSettings }: {
+export function MoodboardSettings({ background, change, preferences, save, audio, readOnly, appSettings, grainTile, open, onOpenChange }: {
   background: BoardBackground;
   change: (next: BoardBackground) => void;
   preferences: BoardPreferences;
@@ -31,18 +32,41 @@ export function MoodboardSettings({ background, change, preferences, save, audio
   audio: ReturnType<typeof useTactileAudio>;
   readOnly: boolean;
   appSettings: ReactNode;
+  grainTile?: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
-  const host = useRef<HTMLDetailsElement>(null);
-  const summary = useRef<HTMLElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [activeSection, setActiveSection] = useState(0);
+  const sections = [
+    { label: 'Холст и фото', icon: Grid2X2 },
+    { label: 'Звук', icon: Volume2 },
+    { label: 'Клавиши', icon: Keyboard },
+    { label: 'О программе', icon: Info },
+  ];
+
+  useLayoutEffect(() => {
+    const drawer = panel.current;
+    if (!drawer) return;
+    drawer.inert = !open;
+    if (open) drawer.querySelector<HTMLButtonElement>('button[aria-current="true"]')?.focus();
+  }, [open]);
+
   useEffect(() => {
+    if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (host.current?.open && event.target instanceof Node && !host.current.contains(event.target)) host.current.open = false;
+      const { target } = event;
+      if (target instanceof Node && !panel.current?.contains(target) && !trigger.current?.contains(target)) {
+        onOpenChange(false);
+      }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !host.current?.open || document.querySelector('dialog[open]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
       event.preventDefault();
-      host.current.open = false;
-      summary.current?.focus();
+      onOpenChange(false);
+      trigger.current?.focus();
     };
     document.addEventListener('pointerdown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -50,14 +74,41 @@ export function MoodboardSettings({ background, change, preferences, save, audio
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
-  return <details ref={host} className="ed-settings" data-board-settings>
-    <summary ref={summary} aria-label="Настройки мудборда" title="Настройки мудборда"><Settings size={17} /></summary>
-    <div className="ed-settings-panel mood-background-panel" aria-label="Настройки мудборда">
-      <strong>Настройки</strong>
-      {appSettings}
+  }, [open, onOpenChange]);
+
+  return <>
+    <button ref={trigger} className="ed-settings-trigger ed-header-action" type="button" aria-label="Настройки"
+      title="Настройки" aria-expanded={open} aria-controls="moodboard-settings"
+      onPointerDown={event => event.stopPropagation()} onClick={event => {
+        event.stopPropagation();
+        onOpenChange(!open);
+      }}><Settings size={17} aria-hidden="true" /></button>
+    {createPortal(<div ref={panel} id="moodboard-settings" className="ed-settings-panel" role="region"
+      aria-label="Настройки" aria-hidden={!open} data-board-settings data-open={open}
+      style={{ '--ed-grain-tile': grainTile ?? 'none' } as CSSProperties}
+      onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+      <nav className="ed-settings-rail" aria-label="Разделы настроек">
+        {sections.map(({ label, icon: Icon }, index) => <button type="button" key={label}
+          aria-label={label} title={label} aria-current={activeSection === index} onClick={() => {
+            if (activeSection !== index && content.current) content.current.scrollTop = 0;
+            setActiveSection(index);
+          }}>
+          <Icon size={19} strokeWidth={1.6} aria-hidden="true" /><span aria-hidden="true">0{index + 1}</span>
+        </button>)}
+      </nav>
+      <header className="ed-settings-header">
+        <h2>{sections[activeSection].label}</h2>
+        <button className="ed-settings-close" type="button" aria-label="Закрыть настройки" onClick={() => {
+          onOpenChange(false);
+          trigger.current?.focus();
+        }}>
+          <X size={20} strokeWidth={1.6} aria-hidden="true" />
+        </button>
+      </header>
+      <div ref={content} className="ed-settings-content">
+      {activeSection === 0 && <>
       <fieldset disabled={readOnly}><legend>Фон холста</legend>
-      <div className="mood-background-presets">
+      <div className="ed-settings-presets">
         {PRESETS.map(({ name, color }) => <button type="button" key={name} aria-pressed={background.color.toLowerCase() === color}
           onClick={() => change({ ...background, color })}>
           <span style={{ backgroundColor: color }} />{name}
@@ -68,14 +119,15 @@ export function MoodboardSettings({ background, change, preferences, save, audio
       <label>Сетка точек <input type="checkbox" checked={background.dots}
         onChange={event => change({ ...background, dots: event.currentTarget.checked })} /></label>
       </fieldset>
-      <fieldset><legend>Звук</legend>
+      <fieldset>
+        <label>Оптимизация фото (WebP · до 1600 px) <input type="checkbox" checked={preferences.optimize}
+          onChange={event => save({ ...preferences, optimize: event.currentTarget.checked })} /></label>
+      </fieldset>
+      </>}
+      {activeSection === 1 && <fieldset aria-label="Звук">
         <label>Щелчок <input type="checkbox" checked={audio.enabled} onChange={audio.toggle} /></label>
-      </fieldset>
-      <fieldset><legend>Оптимизация фото</legend>
-        <label>WebP · до 1600 px <input type="checkbox" checked={preferences.optimize}
-          onChange={e => save({ ...preferences, optimize: e.currentTarget.checked })} /></label>
-      </fieldset>
-      <fieldset><legend>Горячие клавиши</legend>
+      </fieldset>}
+      {activeSection === 2 && <fieldset aria-label="Сочетания клавиш">
         {(Object.keys(actions) as (keyof BoardKeys)[]).map(action => {
           const modified = action === 'undo' || action === 'redo';
           const other = modified ? [action === 'undo' ? 'redo' : 'undo'] : ['inspect', 'crop', 'pack', 'chat', 'tools', 'favorite'].filter(key => key !== action);
@@ -94,6 +146,9 @@ export function MoodboardSettings({ background, change, preferences, save, audio
         </select></label>
         <button type="button" onClick={() => save({ ...preferences, keys: defaultKeys, swapSelection: false })}>Сбросить сочетания</button>
       </fieldset>
-    </div>
-  </details>;
+      }
+      {activeSection === 3 && <>{appSettings}</>}
+      </div>
+    </div>, document.body)}
+  </>;
 }

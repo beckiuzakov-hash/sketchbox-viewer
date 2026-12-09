@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Maximize2, X } from 'lucide-react';
 import { useImageUrl } from './useImageUrl';
+import { extractPhotoColors } from '../../services/colorMatcher';
+import { desktopThumbnail } from '../../services/desktopThumbnail';
 import { boardPalette } from '../../services/moodboard';
 import type { BoardItem, CropRect, DesktopImage } from '../../types/moodboard';
 import { tactileTick } from './tactileAudio';
@@ -10,7 +12,7 @@ import { FavoritePhotoButton } from './MoodboardFilters';
 import { PurePhotoViewer } from './PurePhotoViewer';
 import { useDesktopThumbnail } from './useDesktopThumbnail';
 
-export type BoardPreviewPhoto = { name: string; source?: string; load?: () => Promise<File>; prepare?: () => Promise<string>; itemId?: string; origin?: string; desktopImage?: DesktopImage };
+export type BoardPreviewPhoto = { name: string; source?: string; load?: () => Promise<File>; prepare?: () => Promise<string>; itemId: string; origin?: string; desktopImage?: DesktopImage };
 
 export function CropPhoto({ item, commit, close }: { item: BoardItem; commit: (crop: CropRect | undefined) => void; close: () => void }) {
   const [crop, setCrop] = useState(item.crop);
@@ -61,22 +63,43 @@ function usePreviewSource(photo: BoardPreviewPhoto | undefined) {
   };
 }
 
-function InspectCover({ photo, distance, active, choose }: {
-  photo: BoardPreviewPhoto; distance: number; active: boolean; choose: () => void;
+function useDecodedCover(source: string | undefined) {
+  const [decoded, setDecoded] = useState<{ source: string; image: HTMLImageElement }>();
+  useEffect(() => {
+    setDecoded(undefined);
+    if (!source) return;
+    let active = true;
+    const image = new Image();
+    image.src = source;
+    void image.decode().then(() => {
+      if (active) setDecoded({ source, image });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [source]);
+  return decoded?.source === source ? decoded?.source : undefined;
+}
+
+function InspectCover({ photo, distance, active, settled, fadeDistance, choose }: {
+  photo: BoardPreviewPhoto; distance: number; active: boolean; settled: boolean; fadeDistance: number; choose: () => void;
 }) {
-  const thumbnailOnly = !active && !!photo.desktopImage;
-  const thumbnail = useDesktopThumbnail(thumbnailOnly ? photo.desktopImage : undefined, 'cover');
-  const { source: original, failed } = usePreviewSource(thumbnailOnly ? undefined : photo);
-  const source = thumbnailOnly ? thumbnail : original;
+  const desktopImage = photo.prepare ? undefined : photo.desktopImage;
+  const thumbnail = useDesktopThumbnail(desktopImage, 'cover');
+  const { source: original, failed } = usePreviewSource(!desktopImage || settled ? photo : undefined);
+  const base = useDecodedCover(desktopImage ? thumbnail : original);
+  const full = useDecodedCover(desktopImage && settled ? original : undefined);
   const amount = Math.abs(distance);
+  const opacity = Math.max(0, 1 - amount / fadeDistance);
   return <button type="button" className="ed-inspect-cover" data-active={active}
     aria-label={photo.name} aria-current={active ? 'true' : undefined} title={active ? 'Полный экран' : undefined}
     style={{
       transform: `translate3d(${distance * 72 - 50}%, -50%, ${-62 * amount}px) rotateY(${Math.max(-16, Math.min(16, -10 * distance))}deg) scale(${1 - Math.min(.3, amount * .13)})`,
-      opacity: Math.max(0, 1 - amount * .62),
+      opacity,
+      pointerEvents: opacity ? undefined : 'none',
       zIndex: Math.round(30 - amount * 10),
-    }} onClick={choose}>
-    {source ? <img src={source} decoding="async" draggable={false} alt="" /> : failed && active ? <span>Не удалось открыть фото.</span> : null}
+    }} tabIndex={opacity ? undefined : -1} aria-hidden={!opacity} onClick={choose}>
+    {base && <img key={base} src={base} draggable={false} alt="" />}
+    {full && <img className="ed-inspect-cover-full" src={full} draggable={false} alt="" />}
+    {!base && !full && failed && active && <span>Не удалось открыть фото.</span>}
   </button>;
 }
 
@@ -104,29 +127,38 @@ export function BoardLightbox({ photos, index, setIndex, close, crop, setA, inSe
   const wheel = useRef({ delta: 0, time: 0 });
   const { source, failed } = usePreviewSource(toolsOpen || pure ? photo : undefined);
   const [detail, setDetail] = useState<{ source: string; size: string }>();
+  const desktopImage = photo.prepare ? undefined : photo.desktopImage;
   const [palette, setPalette] = useState<{ source: string; colors: string[] }>();
   useEffect(() => {
     if (!source || !toolsOpen || pure) return;
-    let active = true;
-    void boardPalette({ source }).then(colors => {
-      if (!active) return;
+    const request = new AbortController();
+    async function readFolderPalette(image: DesktopImage, original: string) {
+      const sample = await desktopThumbnail(image, request.signal, 'cover').catch(() => original);
+      request.signal.throwIfAborted();
+      return (await extractPhotoColors(sample)).map(color => color.hex);
+    }
+    const colorsPromise = desktopImage ? readFolderPalette(desktopImage, source) : boardPalette({ source });
+    void colorsPromise.then(colors => {
+      if (request.signal.aborted) return;
       const base = colors[0] ?? '#9b9083';
       const channels = [1, 3, 5].map(i => parseInt(base.slice(i, i + 2), 16));
       const additions = [-.24, .28, .50].map(weight => '#' + channels.map(channel =>
         Math.round(weight < 0 ? channel * (1 + weight) : channel * (1 - weight) + weight * 255).toString(16).padStart(2, '0')).join(''));
       setPalette({ source, colors: [...colors, ...additions].slice(0, 4) });
     }).catch(() => {});
-    return () => { active = false; };
-  }, [source, toolsOpen, pure]);
+    return () => request.abort();
+  }, [source, toolsOpen, pure, desktopImage]);
   function goTo(frame: number) {
     const motion = animation.current;
     const next = wrapFrame(frame, photos.length);
     if (next === wrapFrame(motion.target, photos.length)) return;
+    // With two photos, keep one card per photo without wrapping a visible card to the other side.
+    const target = photos.length === 2 ? next : frame;
     tactileTick();
     if (toolsOpen || pure) {
-      place(frame);
-      motion.target = frame;
-    } else animate(frame);
+      place(target);
+      motion.target = target;
+    } else animate(target);
     setIndex(next);
   }
   function step(delta: number) {
@@ -171,7 +203,13 @@ export function BoardLightbox({ photos, index, setIndex, close, crop, setA, inSe
     return () => window.removeEventListener('keydown', keys, true);
   });
   const center = Math.round(position);
-  const frames = photos.length === 1 ? [center] : [center - 1, center, center + 1];
+  const coverCount = Math.min(11, photos.length);
+  const firstFrame = coverCount === 2 ? 0 : Math.round(position - (coverCount - 1) / 2);
+  const fadeDistance = coverCount === 3 ? 1.5 : 1 / .62;
+  const frames = Array.from({ length: coverCount }, (_, offset) => {
+    const frame = firstFrame + offset;
+    return { frame, photoIndex: wrapFrame(frame, photos.length) };
+  }).sort((a, b) => a.photoIndex - b.photoIndex);
   const photoActions = <div className="ed-photo-actions">
     {toggleFavorite && <FavoritePhotoButton favorite={favorite} toggle={toggleFavorite} />}
     <button type="button" className="ed-link ed-fullscreen-link" onClick={togglePure} aria-keyshortcuts="Space">
@@ -192,7 +230,7 @@ export function BoardLightbox({ photos, index, setIndex, close, crop, setA, inSe
     wheel.current = { delta: Math.abs(accumulated) >= 42 ? 0 : accumulated, time: now };
     if (Math.abs(accumulated) >= 42) step(Math.sign(accumulated));
   }}>
-    {pure ? <PurePhotoViewer key={index} source={source} name={photo.name} failed={failed}
+    {pure ? <PurePhotoViewer source={source} name={photo.name} failed={failed}
       canStep={photos.length > 1} step={step} close={togglePure} /> : <>
     <header><button className="ed-link" onClick={() => { blurActiveElement(); close(); }}><ArrowLeft size={15} /> Назад к доске <kbd>ESC</kbd></button>
       <div className="ed-inspect-controls">
@@ -225,8 +263,9 @@ export function BoardLightbox({ photos, index, setIndex, close, crop, setA, inSe
       </aside>
     </div> : <div className="ed-inspect-magazine">
       <div className="ed-inspect-flow" aria-label="Карусель фотографий">
-        {frames.map(frame => <InspectCover key={frame} photo={photos[wrapFrame(frame, photos.length)]}
-          distance={frame - position} active={frame === center} choose={() => {
+        {frames.map(({ frame, photoIndex }) => <InspectCover key={photos[photoIndex].itemId} photo={photos[photoIndex]}
+          distance={frame - position} active={frame === center} fadeDistance={fadeDistance}
+          settled={frame === position && photoIndex === index} choose={() => {
             goTo(frame);
             if (frame === center) togglePure();
           }} />)}
