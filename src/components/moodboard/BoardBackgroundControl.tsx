@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom';
 import { Grid2X2, Info, Keyboard, Settings, Volume2, X } from 'lucide-react';
 import type { BoardBackground } from '../../types/moodboard';
-import { defaultKeys, keyChoices, keyLabel, type BoardKeys, type BoardPreferences } from './moodboardPreferences';
+import { defaultKeys, gridCoverRatios, gridLayoutModes, keyChoices, keyLabel, type BoardKeys, type BoardPreferences, type GridCoverRatio } from './moodboardPreferences';
 import type { useTactileAudio } from './tactileAudio';
 
 export const DEFAULT_BOARD_BACKGROUND: BoardBackground = { color: '#f4f3ef', dots: true };
@@ -11,6 +11,12 @@ const PRESETS = [
   { name: 'Светлая бумага', color: DEFAULT_BOARD_BACKGROUND.color },
   { name: 'Тёмно-серый', color: '#242625' },
 ];
+const gridLayoutLabels = {
+  contain: 'С полями',
+  masonry: 'Пазл (оригинал)',
+  cover: 'Единый кроп',
+};
+
 const actions: Record<keyof BoardKeys, string> = {
   inspect: 'Полноэкранный просмотр', crop: 'Кроп', pack: 'Выровнять', chat: 'Чат', tools: 'Инструменты просмотра',
   favorite: 'Избранное', undo: 'Отменить', redo: 'Повторить',
@@ -118,6 +124,19 @@ export function MoodboardSettings({ background, change, preferences, save, audio
         onChange={event => change({ ...background, color: event.currentTarget.value })} /></label>
       <label>Сетка точек <input type="checkbox" checked={background.dots}
         onChange={event => change({ ...background, dots: event.currentTarget.checked })} /></label>
+      </fieldset>
+      <fieldset>
+        <legend>Вид сетки</legend>
+        <div className="ed-settings-grid-modes">
+          {gridLayoutModes.map(mode => <button type="button" key={mode} aria-pressed={preferences.gridLayoutMode === mode}
+            onClick={() => save({ ...preferences, gridLayoutMode: mode })}>{gridLayoutLabels[mode]}</button>)}
+        </div>
+        {preferences.gridLayoutMode === 'cover' && <label>Пропорции кадра
+          <select value={preferences.gridCoverRatio} onChange={event =>
+            save({ ...preferences, gridCoverRatio: event.currentTarget.value as GridCoverRatio })}>
+            {Object.keys(gridCoverRatios).map(ratio => <option key={ratio}>{ratio}</option>)}
+          </select>
+        </label>}
       </fieldset>
       <fieldset>
         <label>Оптимизация фото (WebP · до 1600 px) <input type="checkbox" checked={preferences.optimize}

@@ -130,6 +130,7 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
   const [drag, setDrag] = useState<Point>();
   const surface = useRef<HTMLDivElement>(null);
   const masonryGrid = useRef<MasonryHandle>(null);
+  const suppressPhotoClicksUntil = useRef(0);
   const toolbarRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const toolbar = toolbarRef.current;
@@ -689,7 +690,7 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
       ? { ...item, favorite: !item.favorite } : item) }));
   }
 
-  const renderTile = (item: BoardItem) => <BoardTile key={item.id} item={item} board={item.childId ? data.boards[item.childId] : undefined}
+  const renderTile = (item: BoardItem, onPhotoRatio?: (ratio: number) => void) => <BoardTile key={item.id} item={item} onPhotoRatio={onPhotoRatio} board={item.childId ? data.boards[item.childId] : undefined}
     isVisible={isVisible} favorite={() => toggleFavorite(item.id)}
     selected={selectedIds.has(item.id)} readOnly={readOnly} folderPhoto={!!folder} start={pointerDown}
     grid={masonry} swapSelection={swapSelection} select={(toggle, range) => {
@@ -703,9 +704,15 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     showAuthor={item.authorId ? item.authorId !== authorId : !!item.author && item.author !== author}
     open={() => item.childId && navigate([...path, item.childId])} show={() => void viewPhoto(item)}
     onColor={source => updateItem(item.id, { source, text: source })} />;
-  const tiles = (items: BoardItem[]) => items.map(renderTile);
+  const tiles = (items: BoardItem[]) => items.map(item => renderTile(item));
 
-  return <div className="mood-workspace ed-board" data-folder={!!folder} style={textures}>
+  return <div className="mood-workspace ed-board" data-folder={!!folder} style={textures}
+    onClickCapture={event => {
+      if (event.detail > 0 && performance.now() < suppressPhotoClicksUntil.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }}>
     <header className="mood-header">
       <nav className="mood-breadcrumbs" aria-label="Путь к доске">
         <button onClick={() => { updateBoardUrl(); if (folder) closeFolder(); else { setBrowseArchive(false); setIndexOpen(true); } }} title="На главный экран">
@@ -973,7 +980,8 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
           {page.items.some(item => item.kind === 'color') && <div className="ed-palette-strip" aria-label="Цвета доски">
             {tiles(page.items.filter(item => item.kind === 'color'))}
           </div>}
-          <VirtualMasonry ref={masonryGrid} items={galleryItems} columns={gridColumns} renderItem={renderTile} />
+          <VirtualMasonry ref={masonryGrid} items={galleryItems} columns={gridColumns} mode={preferences.gridLayoutMode}
+            coverRatio={preferences.gridCoverRatio} renderItem={renderTile} />
         </div>}
         {dateWheel && <MoodboardDateWheel dates={dates} chosen={filters.date} set={date => applyFilters({ ...filters, date })}
           close={() => setDateWheel(false)} />}
@@ -1019,7 +1027,13 @@ export function MoodboardWorkspace({ folder, recentFolders, openFolder, closeFol
     {cropItem && <CropPhoto key={cropItem.id} item={cropItem} close={() => setCropId(undefined)} commit={crop => {
       updateItem(cropItem.id, { crop, colorPalette: undefined }); setCropId(undefined);
     }} />}
-    {preview && <BoardLightbox {...preview} shortcuts={keys} setIndex={index => setPreview({ ...preview, index })} close={() => setPreview(undefined)}
+    {preview && <BoardLightbox {...preview} shortcuts={keys} setIndex={index => setPreview({ ...preview, index })}
+      onFullscreenExit={() => { suppressPhotoClicksUntil.current = performance.now() + 300; }}
+      close={() => {
+        const photoId = preview.photos[preview.index]?.itemId;
+        if (masonry && photoId) masonryGrid.current?.scrollToItem(photoId);
+        setPreview(undefined);
+      }}
       favorite={inspectItem?.favorite} toggleFavorite={(!readOnly || folder) && inspectItem ? () => toggleFavorite(inspectItem.id) : undefined}
       crop={!readOnly && inspectItem && !inspectItem.locked ? () => { setPreview(undefined); setCropId(inspectItem.id); } : undefined}
       inSetA={inSetA}
@@ -1047,9 +1061,10 @@ function Rail({ label, icon: Icon, action, disabled, shortcut }: {
   return <button aria-label={label} title={shortcut ? label + ' (' + shortcut + ')' : label} aria-keyshortcuts={shortcut}
     onClick={action} disabled={disabled}><Icon size={18} strokeWidth={1.65} /></button>;
 }
-function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, show, onColor, showAuthor, grid, swapSelection, select, favorite, isVisible }: {
+function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, show, onColor, showAuthor, grid, swapSelection, select, favorite, isVisible, onPhotoRatio }: {
   item: BoardItem; board?: MoodboardPage; selected: boolean; readOnly: boolean; showAuthor: boolean;
   folderPhoto: boolean; grid: boolean; swapSelection: boolean; select: (toggle: boolean, range?: boolean) => void;
+  onPhotoRatio?: (ratio: number) => void;
   favorite: () => void; isVisible: (item: BoardItem) => boolean;
   start: (e: PointerEvent, item: BoardItem, resize?: boolean) => void; open: () => void; show: () => void; onColor: (value: string) => void;
 }) {
@@ -1074,7 +1089,7 @@ function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, 
       if (e.code === 'Space' && (item.kind !== 'photo' || e.shiftKey)) { e.preventDefault(); select(e.shiftKey); }
     } : undefined}
     onDoubleClick={() => item.kind === 'board' ? open() : !grid && !folderPhoto && item.kind === 'photo' && show()}>
-    {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} lazy={grid || folderPhoto} /></div>
+    {item.kind === 'photo' && <><div className="mood-photo-frame" data-cropped={!!item.crop}><BoardImage item={item} lazy={grid || folderPhoto} onPhotoRatio={onPhotoRatio} /></div>
       {(!readOnly || folderPhoto) && <FavoritePhotoButton favorite={item.favorite} toggle={favorite} />}
       {grid && (!readOnly || folderPhoto) && <input type="checkbox" className="ed-photo-check" checked={selected}
         aria-label="Выбрать фото" onChange={() => select(true)} />}
@@ -1093,7 +1108,7 @@ function BoardTile({ item, board, selected, readOnly, folderPhoto, start, open, 
   </article>;
 }
 
-function BoardImage({ item, lazy }: { item: BoardItem; lazy?: boolean }) {
+function BoardImage({ item, lazy, onPhotoRatio }: { item: BoardItem; lazy?: boolean; onPhotoRatio?: (ratio: number) => void }) {
   const { crop, source } = item;
   const desktopImage = lazy ? item.desktopImage : undefined;
   const thumbnail = useDesktopThumbnail(desktopImage, 'grid');
@@ -1106,5 +1121,8 @@ function BoardImage({ item, lazy }: { item: BoardItem; lazy?: boolean }) {
     return () => { live = false; };
   }, [crop, source, lazy]);
   const url = desktopImage ? thumbnail : (crop && preview) || source;
-  return url ? <img draggable={false} loading={lazy ? 'lazy' : undefined} decoding="async" src={url} alt={photoCaption(item) || 'Фото'} /> : null;
+  return url ? <img onLoad={onPhotoRatio && (!crop || url === preview) ? event => {
+    const { naturalWidth, naturalHeight } = event.currentTarget;
+    if (naturalWidth && naturalHeight) onPhotoRatio(naturalWidth / naturalHeight);
+  } : undefined} draggable={false} loading={lazy ? 'lazy' : undefined} decoding="async" src={url} alt={photoCaption(item) || 'Фото'} /> : null;
 }

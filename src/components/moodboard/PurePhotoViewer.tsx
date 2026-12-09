@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent, type SyntheticEvent } from 'react';
 import { ArrowLeft, ArrowRight, Minus, Plus } from 'lucide-react';
 import { FullscreenEdgeNavigation } from './FullscreenEdgeNavigation';
 
@@ -147,6 +147,12 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
     }
   }
 
+  function exit(event: SyntheticEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  }
+
   function finish(event: PointerEvent<HTMLDivElement>, cancelled = false) {
     if (!pointers.current.delete(event.pointerId) || pointers.current.size) return;
     setDragging(false);
@@ -159,7 +165,7 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
         !document.elementFromPoint(point.x, point.y)?.closest('.ed-photo-hud');
       cleanClickCount.current = clean ? cleanClickCount.current + 1 : 0;
       if (clean && (transform.current.zoom <= 1.02 || isBackdrop(point))) {
-        close();
+        exit(event);
       }
       return;
     }
@@ -182,7 +188,7 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
       const width = viewport.current?.clientWidth ?? 0;
       if (start.point.x <= width * .18 && canStep) { step(-1); return; }
       if (start.point.x >= width * .82 && canStep) { step(1); return; }
-      if (start.point.x > width * .18 && start.point.x < width * .82) { close(); return; }
+      if (start.point.x > width * .18 && start.point.x < width * .82) { exit(event); return; }
     }
     if (time - start.time > 350 || distance(point, start.point) > 12) { lastTap.current = undefined; return; }
     if (lastTap.current && time - lastTap.current.time <= 350 && distance(point, lastTap.current.point) < 32) {
@@ -213,7 +219,7 @@ export function PurePhotoViewer({ source, name, failed, canStep, step, close }: 
       <button type="button" aria-label="Увеличить" disabled={view.zoom >= 6 || !source} onClick={() => nudge(1.25)}><Plus size={15} /></button>
       <button type="button" disabled={view.zoom <= 1} onClick={() => apply(fit)}>Сброс</button>
       <button type="button" aria-label="Следующее фото" disabled={!canStep} onClick={() => step(1)}><ArrowRight size={16} /></button>
-      <button type="button" onClick={close}>Закрыть <kbd>Esc</kbd></button>
+      <button type="button" onClick={exit}>Закрыть <kbd>Esc</kbd></button>
     </div>
   </div>;
 }

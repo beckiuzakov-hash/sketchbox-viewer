@@ -108,8 +108,9 @@ const blurActiveElement = () => {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
 };
 
-export function BoardLightbox({ photos, index, setIndex, close, crop, setA, inSetA, setName, discuss, shortcuts, favorite, toggleFavorite }: {
+export function BoardLightbox({ photos, index, setIndex, close, onFullscreenExit, crop, setA, inSetA, setName, discuss, shortcuts, favorite, toggleFavorite }: {
   photos: BoardPreviewPhoto[]; index: number; setIndex: (value: number) => void; close: () => void;
+  onFullscreenExit: () => void;
   crop?: () => void; setA?: () => void; inSetA?: boolean; setName?: string; discuss?: () => void;
   shortcuts: BoardKeys;
   favorite?: boolean; toggleFavorite?: () => void;
@@ -231,7 +232,10 @@ export function BoardLightbox({ photos, index, setIndex, close, crop, setA, inSe
     if (Math.abs(accumulated) >= 42) step(Math.sign(accumulated));
   }}>
     {pure ? <PurePhotoViewer source={source} name={photo.name} failed={failed}
-      canStep={photos.length > 1} step={step} close={togglePure} /> : <>
+      canStep={photos.length > 1} step={step} close={() => {
+        onFullscreenExit();
+        togglePure();
+      }} /> : <>
     <header><button className="ed-link" onClick={() => { blurActiveElement(); close(); }}><ArrowLeft size={15} /> Назад к доске <kbd>ESC</kbd></button>
       <div className="ed-inspect-controls">
         <span>{String(index + 1).padStart(2, '0')} / {String(photos.length).padStart(2, '0')}</span>

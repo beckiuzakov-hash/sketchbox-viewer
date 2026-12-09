@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FolderOpen, X } from 'lucide-react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { useDesktopControls } from './components/DesktopControls';
 import { pickDesktopFolder, readDesktopFolder } from './services/desktopFolder';
 import { startViewer, useViewerStore } from './store/useViewerStore';
 import { directoryFromFiles, droppedDirectory, pickDirectory, readFolder, type FolderSession } from './services/folderSession';
 import './viewer.css';
+import { createNoirSplash } from './sketchbox-noir-04.js';
 import { MoodboardWorkspace } from './components/moodboard/MoodboardWorkspace';
 import type { CoverEntry } from './components/moodboard/EditorialIndex';
 
@@ -48,6 +50,61 @@ function lastDesktopFolder() {
   catch { return null; }
 }
 
+function StartupSplash({ finish, notify }: {
+  finish: (finished: boolean) => void;
+  notify: (message: string) => void;
+}) {
+  const overlay = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const overlayEl = overlay.current;
+    if (!overlayEl) return;
+    let active = true;
+    let fade: Animation | undefined;
+    let splash: ReturnType<typeof createNoirSplash> | undefined;
+    try {
+      splash = createNoirSplash(overlayEl);
+    } catch (error) {
+      console.error('Could not initialize the Noir splash.', error);
+    }
+
+    const launch = async () => {
+      if (desktop) {
+        try {
+          await getCurrentWindow().show();
+        } catch {
+          if (active) {
+            notify('Не удалось показать окно приложения.');
+            finish(true);
+          }
+          return;
+        }
+      }
+      if (!active) return;
+      try {
+        await splash?.play();
+        if (!active) return;
+        if (splash && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          fade = overlayEl.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: 'forwards' });
+          await fade.finished;
+        }
+      } catch (error) {
+        if (active) console.error('Could not play the Noir splash.', error);
+      }
+      if (active) finish(true);
+    };
+
+    void launch();
+    return () => {
+      active = false;
+      fade?.cancel();
+      splash?.dispose();
+    };
+  }, [finish, notify]);
+
+  return <div ref={overlay} className="viewer-noir-splash" aria-hidden="true" />;
+}
+
 function Viewer() {
   const ready = useViewerStore(state => state.ready);
   const activeId = useViewerStore(state => state.activeId);
@@ -56,6 +113,9 @@ function Viewer() {
   const desktopControls = useDesktopControls(desktop, notify);
   const [folder, setFolder] = useState<FolderSession>();
   const [restoringFolder, setRestoringFolder] = useState(desktop);
+  const [splashFinished, setSplashFinished] = useState(false);
+  const initialViewReady = ready && !restoringFolder;
+
   const [fallback, setFallback] = useState(false);
   const [fileDrag, setFileDrag] = useState(false);
   const [desktopRecents, setDesktopRecents] = useState(() => desktop ? readRecentDesktopFolders() : []);
@@ -216,12 +276,13 @@ function Viewer() {
         event.currentTarget.value = '';
         if (selected) void openFolder(() => Promise.resolve(selected));
       }} />
-    {ready && !restoringFolder ? <MoodboardWorkspace key={folder?.id ?? activeId} folder={folder} recentFolders={recentFolders}
+    {initialViewReady ? <MoodboardWorkspace key={folder?.id ?? activeId} folder={folder} recentFolders={recentFolders}
       openFolder={() => void (desktop ? openDesktopFolder() : openFolder(pickDirectory, true))}
       appSettings={desktopControls.settings}
       closeFolder={() => { request.current?.abort(); updateFolder(); }} /> : <main className="viewer-start" aria-live="polite">
       <h1>SketchBox Viewer</h1><p>{notice || (restoringFolder ? 'Открываем папку…' : 'Открываем проекты…')}</p>
     </main>}
+    {!splashFinished && <StartupSplash finish={setSplashFinished} notify={notify} />}
     {desktopControls.banner}
     {fileDrag && <div className="viewer-file-drag" aria-hidden="true" />}
     {ready && notice && <div className="viewer-notice" role="alert">

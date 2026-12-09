@@ -2,9 +2,19 @@ import { useState } from 'react';
 
 export const defaultKeys = { inspect: 'Digit1', crop: 'KeyC', pack: 'KeyA', chat: 'Tab', tools: 'KeyI', favorite: 'KeyF', undo: 'KeyZ', redo: 'KeyY' };
 export type BoardKeys = typeof defaultKeys;
-export type BoardPreferences = { keys: BoardKeys; optimize: boolean; swapSelection: boolean };
+export const gridLayoutModes = ['contain', 'masonry', 'cover'] as const;
+export const gridCoverRatios = { '4:5': 4 / 5, '1:1': 1, '3:2': 3 / 2 } as const;
+export type GridLayoutMode = typeof gridLayoutModes[number];
+export type GridCoverRatio = keyof typeof gridCoverRatios;
+export type BoardPreferences = {
+  keys: BoardKeys;
+  optimize: boolean;
+  swapSelection: boolean;
+  gridLayoutMode: GridLayoutMode;
+  gridCoverRatio: GridCoverRatio;
+};
 const storageKey = 'sketchbox.moodboard.preferences';
-const defaults: BoardPreferences = { keys: defaultKeys, optimize: true, swapSelection: false };
+const defaults: BoardPreferences = { keys: defaultKeys, optimize: true, swapSelection: false, gridLayoutMode: 'masonry', gridCoverRatio: '4:5' };
 
 export const keyChoices = ['Tab', ...Array.from('1234567890', n => 'Digit' + n),
   ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => 'Key' + letter)];
@@ -25,6 +35,8 @@ function loadPreferences(): BoardPreferences {
     }
     return {
       keys, optimize: stored.optimize !== false, swapSelection: stored.swapSelection === true,
+      gridLayoutMode: gridLayoutModes.includes(stored.gridLayoutMode) ? stored.gridLayoutMode : defaults.gridLayoutMode,
+      gridCoverRatio: Object.hasOwn(gridCoverRatios, stored.gridCoverRatio) ? stored.gridCoverRatio : defaults.gridCoverRatio,
     };
   } catch { return defaults; }
 }
