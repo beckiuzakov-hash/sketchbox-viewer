@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FolderOpen, X } from 'lucide-react';
 import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { useDesktopControls } from './components/DesktopControls';
 import { pickDesktopFolder, readDesktopFolder } from './services/desktopFolder';
@@ -12,13 +11,11 @@ import { directoryFromFiles, droppedDirectory, pickDirectory, readFolder, type F
 import './viewer.css';
 import { droppedFile, hasExternalImage, importDroppedImages, readImageDrop, type AddedImage, type ClipTarget } from './services/clipping';
 import { uploadBoardPhoto } from './services/moodboard';
-import { loadPreferences } from './components/moodboard/moodboardPreferences';
-import { createNoirSplash } from './sketchbox-noir-04.js';
+import { loadPreferences, startupSplashEnabled } from './components/moodboard/moodboardPreferences';
 import { MoodboardWorkspace } from './components/moodboard/MoodboardWorkspace';
 import type { CoverEntry } from './components/moodboard/EditorialIndex';
 
 const desktop = isTauri();
-const lastFolderKey = 'sketchbox-viewer:last-desktop-folder';
 const recentFolderKey = 'sketchbox-viewer:recent-desktop-folders';
 const recentFolderLimit = 12;
 type FolderSummary = { name: string; count: number; image?: string };
@@ -49,66 +46,6 @@ function readRecentDesktopFolders(): DesktopRecent[] {
   return [];
 }
 
-function lastDesktopFolder() {
-  try { return localStorage.getItem(lastFolderKey); }
-  catch { return null; }
-}
-
-const animateStartup = loadPreferences().visual.noir && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-function StartupPresentation({ finish, notify }: {
-  finish: (finished: boolean) => void;
-  notify: (message: string) => void;
-}) {
-  const overlay = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const overlayEl = overlay.current;
-    let active = true;
-    let fade: Animation | undefined;
-    let splash: ReturnType<typeof createNoirSplash> | undefined;
-    try {
-      if (overlayEl) splash = createNoirSplash(overlayEl);
-    } catch (error) {
-      console.error('Could not initialize the Noir splash.', error);
-    }
-
-    const launch = async () => {
-      if (desktop) {
-        try {
-          await getCurrentWindow().show();
-        } catch {
-          if (active) {
-            notify('Не удалось показать окно приложения.');
-            finish(true);
-          }
-          return;
-        }
-      }
-      if (!active) return;
-      try {
-        await splash?.play();
-        if (!active) return;
-        if (splash && overlayEl && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          fade = overlayEl.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: 'forwards' });
-          await fade.finished;
-        }
-      } catch (error) {
-        if (active) console.error('Could not play the Noir splash.', error);
-      }
-      if (active) finish(true);
-    };
-
-    void launch();
-    return () => {
-      active = false;
-      fade?.cancel();
-      splash?.dispose();
-    };
-  }, [finish, notify]);
-
-  return animateStartup ? <div ref={overlay} className="viewer-noir-splash" aria-hidden="true" /> : null;
-}
 
 function Viewer() {
   const ready = useViewerStore(state => state.ready);
@@ -119,8 +56,18 @@ function Viewer() {
   const desktopControls = useDesktopControls(desktop, notify);
   const [folder, setFolder] = useState<FolderSession>();
   const [restoringFolder, setRestoringFolder] = useState(desktop);
-  const [splashFinished, setSplashFinished] = useState(false);
+  const [startupFailed, setStartupFailed] = useState(false);
+  const startupSignaled = useRef(false);
   const initialViewReady = ready && !restoringFolder;
+  useEffect(() => {
+    if (!desktop || (!initialViewReady && !startupFailed) || startupSignaled.current) return;
+    startupSignaled.current = true;
+    void invoke('finish_startup', { enabled: startupSplashEnabled() }).catch(() => {
+      notify('Не удалось показать окно приложения.');
+      void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().show()).catch(() => {});
+    });
+  }, [initialViewReady, startupFailed, notify]);
+
 
   const [fallback, setFallback] = useState(false);
   const [fileDrag, setFileDrag] = useState(false);
@@ -175,8 +122,6 @@ function Viewer() {
         updateFolder(next);
         const recent = { ...summarizeFolder(next), path: next.rootPath };
         setDesktopRecents(previous => [recent, ...previous.filter(entry => entry.path !== recent.path)].slice(0, recentFolderLimit));
-        try { localStorage.setItem(lastFolderKey, next.rootPath); }
-        catch { /* Storage may be unavailable; the folder is still open. */ }
       }
     } catch {
       if (!operation.signal.aborted) notify('Не удалось открыть папку или изображение.');
@@ -232,8 +177,7 @@ function Viewer() {
       void (async () => {
         const launchPath = await invoke<string | null>('launch_image_path').catch(() => null);
         if (!active) return;
-        const path = launchPath || lastDesktopFolder();
-        if (path && !request.current) await openDesktopFolder(path);
+        if (launchPath && !request.current) await openDesktopFolder(launchPath);
         if (active) setRestoringFolder(false);
       })();
       return () => {
@@ -401,7 +345,10 @@ function Viewer() {
   }, [clipTarget, initialViewReady, notify, openFolder, syncClipTargets, updateFolder]);
 
   useEffect(() => {
-    void startViewer().catch(() => notify('Хранилище проектов недоступно. Разрешите IndexedDB и обновите страницу.'));
+    void startViewer().catch(() => {
+      setStartupFailed(true);
+      notify('Хранилище проектов недоступно. Разрешите IndexedDB и обновите страницу.');
+    });
   }, [notify]);
   const [folderCovers, setFolderCovers] = useState<Record<string, { photoId?: string; settings: CoverSettings; browserImage?: string }>>(() => {
     try { return JSON.parse(localStorage.getItem('sketchbox.folder-covers') ?? '{}') ?? {}; }
@@ -446,7 +393,6 @@ function Viewer() {
       closeFolder={() => { request.current?.abort(); updateFolder(); }} /> : <main className="viewer-start" aria-live="polite">
       <h1>SketchBox Viewer</h1><p>{notice || (restoringFolder ? 'Открываем папку…' : 'Открываем проекты…')}</p>
     </main>}
-    {!splashFinished && (animateStartup || initialViewReady) && <StartupPresentation finish={setSplashFinished} notify={notify} />}
     {desktopControls.banner}
     {fileDrag && <div className="viewer-file-drag" aria-hidden="true">
       {clipTarget && <span>Сохранить в «{clipTarget.name}»</span>}

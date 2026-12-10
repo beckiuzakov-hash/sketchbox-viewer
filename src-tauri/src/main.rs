@@ -179,15 +179,131 @@ fn launch_image_path() -> Option<String> {
         .map(|arg| arg.to_string_lossy().into_owned())
 }
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SplashArtwork {
+    source: String,
+    edition: &'static str,
+}
+
+#[tauri::command]
+fn prepare_signature_splash(app: tauri::AppHandle) -> Result<SplashArtwork, String> {
+    use tauri::Manager;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let main = app.get_webview_window("main").ok_or("Main window is unavailable")?;
+    let splash = app.get_webview_window("signature-splash").ok_or("Splash window is unavailable")?;
+    let monitor = main.current_monitor().ok().flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or("No display monitor is available")?;
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let width = (800.0 * scale).round() as u32;
+    let height = (450.0 * scale).round() as u32;
+    if width > area.size.width || height > area.size.height {
+        let fit = (area.size.width as f64 / width as f64).min(area.size.height as f64 / height as f64);
+        splash.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+            (width as f64 * fit).round() as u32, (height as f64 * fit).round() as u32,
+        ))).map_err(|error| error.to_string())?;
+    }
+    splash.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+        area.position.x + (area.size.width as i32 - width.min(area.size.width) as i32) / 2,
+        area.position.y + (area.size.height as i32 - height.min(area.size.height) as i32) / 2,
+    ))).map_err(|error| error.to_string())?;
+    static LAST_ARTWORK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+    let mut index = (SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_nanos() % 3) as usize;
+    let previous = LAST_ARTWORK.load(std::sync::atomic::Ordering::Relaxed);
+    if index == previous { index = (index + 1) % 3; }
+    LAST_ARTWORK.store(index, std::sync::atomic::Ordering::Relaxed);
+    let names = ["01-form.webp", "02-motion.webp", "03-sculpture.webp"];
+    let editions = ["FORM", "MOTION", "SCULPTURE"];
+    Ok(SplashArtwork { source: names[index].into(), edition: editions[index] })
+}
+
+#[tauri::command]
+fn store_signature_splash_preference(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri::Manager;
+    let path = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    fs::write(path.join("visual-splash.enabled"), enabled.to_string()).map_err(|error| error.to_string())
+}
+
+#[derive(Default)]
+struct StartupState(std::sync::atomic::AtomicBool);
+
+#[tauri::command]
+fn finish_startup(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri::Manager;
+    use std::sync::atomic::Ordering;
+    let main = app.get_webview_window("main").ok_or("Main window is unavailable")?;
+    main.show().map_err(|error| error.to_string())?;
+    app.state::<StartupState>().0.store(true, Ordering::SeqCst);
+    if let Some(splash) = app.get_webview_window("signature-splash") {
+        let _ = splash.destroy();
+    }
+    let _ = main.set_focus();
+    store_signature_splash_preference(app, enabled)
+}
+
+#[tauri::command]
+fn show_startup_splash(window: tauri::WebviewWindow, state: tauri::State<StartupState>) {
+    if window.label() == "signature-splash"
+        && !state.0.load(std::sync::atomic::Ordering::SeqCst)
+    {
+        let _ = window.show();
+    }
+}
+
 fn main() {
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
     tauri::Builder::default()
+        .manage(StartupState::default())
         .manage(tokio::sync::Semaphore::new(workers))
+        .setup(|app| {
+            use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+            clipping::setup(app)?;
+            let enabled = std::fs::read_to_string(app.path().app_config_dir()?.join("visual-splash.enabled"))
+                    .map_or(true, |value| value.trim() != "false");
+            if enabled {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> tauri::Result<_> {
+                        let main = handle.get_webview_window("main").ok_or(tauri::Error::WindowNotFound)?;
+                        let monitor = main.current_monitor()?.or(handle.primary_monitor()?)
+                            .ok_or(tauri::Error::FailedToReceiveMessage)?;
+                        let area = monitor.work_area();
+                        let scale = monitor.scale_factor();
+                        let width = (800.0 * scale).round() as u32;
+                        let height = (450.0 * scale).round() as u32;
+                        let fit = (area.size.width as f64 / width as f64).min(area.size.height as f64 / height as f64).min(1.0);
+                        let fitted_width = (width as f64 * fit).round() as u32;
+                        let fitted_height = (height as f64 * fit).round() as u32;
+                        let splash = WebviewWindowBuilder::new(&handle, "signature-splash", WebviewUrl::App("splash.html".into()))
+                            .title("")
+                            .inner_size(fitted_width as f64 / scale, fitted_height as f64 / scale)
+                            .position(
+                                (area.position.x as f64 + (area.size.width as f64 - fitted_width as f64) / 2.0) / scale,
+                                (area.position.y as f64 + (area.size.height as f64 - fitted_height as f64) / 2.0) / scale,
+                            )
+                            .decorations(false).resizable(false).maximizable(false).minimizable(false).closable(false)
+                            .always_on_top(true).skip_taskbar(true).focused(false).visible(false)
+                            .build()?;
+                        if handle.state::<StartupState>().0.load(std::sync::atomic::Ordering::SeqCst) {
+                            let _ = splash.destroy();
+                        }
+                        Ok(splash)
+                    })();
+                    if let Err(error) = result {
+                        eprintln!("Could not create Signature Splash: {error}");
+                        if let Some(main) = handle.get_webview_window("main") { let _ = main.show(); }
+                    }
+                });
+            }
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(clipping::setup)
         .invoke_handler(tauri::generate_handler![
             clipping::save_image_bytes_to_folder,
             clipping::download_image_to_folder,
@@ -196,6 +312,10 @@ fn main() {
             scan_image_folder,
             move_files_to_trash,
             launch_image_path,
+            prepare_signature_splash,
+            finish_startup,
+            show_startup_splash,
+            store_signature_splash_preference,
             thumbnails::get_thumbnail
         ])
         .run(tauri::generate_context!())

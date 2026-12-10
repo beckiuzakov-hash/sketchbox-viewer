@@ -1,0 +1,21 @@
+* { box-sizing:border-box; }
+html,body { width:100%; height:100%; margin:0; overflow:hidden; background:#252627; color:#f2f0ec; font-family:Arial,Helvetica,sans-serif; }
+body { display:grid; place-items:center; }
+.splash { position:relative; width:100vw; height:100vh; overflow:hidden; background:#242526; }
+.splash-art,.splash-shade { position:absolute; inset:0; width:100%; height:100%; }
+.splash-art { object-fit:cover; }
+.splash-shade { background:linear-gradient(180deg,#10111235 0%,transparent 36%,transparent 66%,#10111270 100%); pointer-events:none; }
+.splash-head,.splash-foot { position:absolute; z-index:1; left:5%; right:5%; display:flex; align-items:flex-start; justify-content:space-between; }
+.splash-head { top:8.8%; }
+.splash-foot { bottom:7.8%; align-items:flex-end; }
+.splash-title,.splash-meta,.splash-foot p { margin:0; }
+.splash-title { font-size:clamp(19px,3.25vw,26px); font-weight:400; letter-spacing:-.025em; }
+.splash-meta,.splash-foot p { font:11px/1.4 "IBM Plex Mono",Consolas,monospace; letter-spacing:.06em; }
+.splash-meta { margin-top:5px; color:#f2f0ecbd; }
+.splash-foot p:last-child { color:#f2f0ecbd; text-align:right; }
+.splash-spinner { width:23px; height:23px; overflow:visible; animation:splash-turn 1.25s linear infinite; }
+.splash-spinner circle { fill:none; stroke:#f2f0ec55; stroke-width:1.1; }
+.splash-spinner path { fill:none; stroke:#f2f0ec; stroke-width:1.2; stroke-linecap:round; }
+.splash-error { position:absolute; inset:auto 5% 45%; z-index:2; text-align:center; font:12px "IBM Plex Mono",Consolas,monospace; }
+@keyframes splash-turn { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .splash-spinner { animation:none; } }

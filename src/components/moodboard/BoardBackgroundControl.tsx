@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Grid2X2, Info, Keyboard, Settings, SlidersHorizontal, Volume2, X } from 'lucide-react';
 import type { BoardBackground } from '../../types/moodboard';
 import { defaultKeys, gridCoverRatios, gridLayoutModes, keyChoices, keyLabel, visualPreset, visualProfiles,
@@ -26,7 +27,7 @@ const clearingSliders = [
 const visualEffects = [
   ['membrane', 'Sculptural Membrane', 'Морфические стрелки карусели'],
   ['airDissolve', 'Air Dissolve', 'Зернистая анимация кнопки закрытия'],
-  ['noir', 'Noir', 'Анимация запуска приложения. Вступает в силу при следующем запуске.'],
+  ['signatureSplash', 'Signature Splash', 'Авторская заставка при запуске приложения. Вступает в силу при следующем запуске.'],
 ] as const;
 
 const actions: Record<keyof BoardKeys, string> = {
@@ -60,7 +61,12 @@ export function MoodboardSettings({ home, background, change, preferences, save,
   const content = useRef<HTMLDivElement>(null);
   const [activeSection, setActiveSection] = useState(0);
   const visual = preferences.visual;
-  const saveVisual = (next: VisualPreferences) => save({ ...preferences, visual: next });
+  const saveVisual = (next: VisualPreferences) => {
+    save({ ...preferences, visual: next });
+    if (next.signatureSplash !== visual.signatureSplash && isTauri()) {
+      void invoke('store_signature_splash_preference', { enabled: next.signatureSplash });
+    }
+  };
   const customizeVisual = (change: Partial<VisualPreferences>) => saveVisual({ ...visual, ...change, profile: 'custom' });
   const sections = [
     { label: 'Холст и фото', icon: Grid2X2 },

@@ -17,19 +17,19 @@ export type VisualPreferences = {
   fieldSize: number;
   membrane: boolean;
   airDissolve: boolean;
-  noir: boolean;
+  signatureSplash: boolean;
 };
 
 export function visualPreset(profile: VisualProfile): VisualPreferences {
   const enabled = profile !== 'economy';
   return { profile, rendering: profile, clearing: enabled, intensity: 100, sensitivity: 100, fieldSize: 100,
-    membrane: enabled, airDissolve: enabled, noir: enabled };
+    membrane: enabled, airDissolve: enabled, signatureSplash: enabled };
 }
 
 function loadVisualPreferences(value: unknown): VisualPreferences {
   const fallback = visualPreset('maximum');
   if (!value || typeof value !== 'object') return fallback;
-  const stored = value as Partial<VisualPreferences>;
+  const stored = value as Partial<VisualPreferences> & { noir?: unknown };
   if (stored.profile !== 'custom') {
     return stored.profile && visualProfiles.includes(stored.profile) ? visualPreset(stored.profile) : fallback;
   }
@@ -46,7 +46,7 @@ function loadVisualPreferences(value: unknown): VisualPreferences {
     fieldSize: percent(stored.fieldSize, 50, 200),
     membrane: toggle(stored.membrane, base.membrane),
     airDissolve: toggle(stored.airDissolve, base.airDissolve),
-    noir: toggle(stored.noir, base.noir),
+    signatureSplash: toggle(stored.signatureSplash, typeof stored.noir === 'boolean' ? stored.noir : base.signatureSplash),
   };
 }
 
@@ -60,6 +60,7 @@ export type BoardPreferences = {
   visual: VisualPreferences;
 };
 const storageKey = 'sketchbox.moodboard.preferences';
+const startupSplashKey = 'sketchbox.signature-splash.enabled';
 const defaults: BoardPreferences = { keys: defaultKeys, optimize: true, swapSelection: false, confirmSingleTrash: false,
   gridLayoutMode: 'masonry', gridCoverRatio: '4:5', visual: visualPreset('maximum') };
 
@@ -70,6 +71,11 @@ export const keyLabel = (code: string) => code.replace(/^(Digit|Key)/, '');
 export function loadPreferences(): BoardPreferences {
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
+    if (typeof window !== 'undefined' && typeof stored?.visual?.signatureSplash === 'boolean') {
+      localStorage.setItem(startupSplashKey, String(stored.visual.signatureSplash));
+    } else if (typeof window !== 'undefined' && typeof stored?.visual?.noir === 'boolean') {
+      localStorage.setItem(startupSplashKey, String(stored.visual.noir));
+    }
     if (!stored) return defaults;
     const keys = { ...defaultKeys };
     for (const action of Object.keys(keys) as (keyof BoardKeys)[]) {
@@ -96,4 +102,16 @@ export function useMoodboardPreferences() {
     setPreferences(next);
     try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Keep the session settings. */ }
   }] as const;
+}
+
+export function startupSplashEnabled() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
+    const value = stored?.visual?.signatureSplash ?? stored?.visual?.noir;
+    if (typeof value === 'boolean') {
+      localStorage.setItem(startupSplashKey, String(value));
+      return value;
+    }
+    return true;
+  } catch { return true; }
 }

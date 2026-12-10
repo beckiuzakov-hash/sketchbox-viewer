@@ -1,12 +1,14 @@
 {
   "identifier": "desktop",
   "windows": [
-    "main"
+    "main",
+    "signature-splash"
   ],
   "permissions": [
     "core:default",
     "core:window:allow-show",
     "core:window:allow-set-always-on-top",
+    "core:event:default",
     "dialog:allow-open",
     "updater:default",
     "process:allow-restart"
