@@ -2,12 +2,14 @@ import { coverRect, defaultCover, maxCoverPatina, type CoverSettings } from '../
 import type { BoardItem } from '../../types/moodboard';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRight, FolderOpen, LayoutGrid, MoreHorizontal, Pencil, Plus, X } from 'lucide-react';
+import { getVersion } from '@tauri-apps/api/app';
+import { isTauri } from '@tauri-apps/api/core';
 import { coverThumbnail, getProjectCoverOptions, setProjectCover, useViewerStore } from '../../store/useViewerStore';
 import { CoverPatina } from './CoverPatina';
 import { HomeArrow } from './HomeArrow';
 import { HomeLight } from './HomeLight';
 import type { VisualPreferences } from './moodboardPreferences';
-import { version } from '../../../package.json';
+import { version as browserVersion } from '../../../package.json';
 import { useCoverFlowMotion } from './useCoverFlowMotion';
 import type { CSSProperties, MouseEvent, ReactNode, MutableRefObject } from 'react';
 
@@ -345,12 +347,18 @@ export function EditorialIndex({ projects, recentFolders, style, open, create, o
   const [mode, setMode] = useState<'projects' | 'folders'>(() => browseArchive || projects.length || !recentFolders.length
     ? 'projects' : 'folders');
   const travel = useRef(0);
+  const [version, setVersion] = useState(() => isTauri() ? '' : browserVersion);
+  useEffect(() => {
+    if (isTauri()) {
+      void getVersion().then(setVersion).catch(error => console.error('Could not read the application version.', error));
+    }
+  }, []);
   const wakeLight = useRef<(() => void)>();
   const entries = mode === 'projects' ? projects : recentFolders;
   return <div className="ed-index ed-charcoal" style={style}>
     {visual.rendering !== 'economy' && <HomeLight travel={travel} wakeOnTravel={wakeLight} visual={visual} />}
     <header className="ed-index-header">
-      <div className="ed-home-wordmark"><strong>SketchBox Viewer</strong><span aria-hidden="true">/</span><span>v{version}</span></div>
+      <div className="ed-home-wordmark"><strong>SketchBox Viewer</strong>{version && <><span aria-hidden="true">/</span><span>v{version}</span></>}</div>
       <nav aria-label="Действия на главной" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
         {settings}
         <button type="button" onClick={openFolder} aria-label="Открыть папку">[Папка]</button>

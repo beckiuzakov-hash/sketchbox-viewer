@@ -228,10 +228,15 @@ fn store_signature_splash_preference(app: tauri::AppHandle, enabled: bool) -> Re
 }
 
 #[derive(Default)]
-struct StartupState(std::sync::Mutex<StartupHandoff>);
+struct StartupState {
+    handoff: std::sync::Mutex<StartupHandoff>,
+    splash_resolved: tokio::sync::Notify,
+}
 
 #[derive(Default)]
 struct StartupHandoff {
+    splash_pending: bool,
+    workspace_ready: bool,
     finishing: bool,
     artwork_shown_at: Option<std::time::Instant>,
 }
@@ -240,12 +245,24 @@ struct StartupHandoff {
 async fn finish_startup(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     use tauri::Manager;
     let main = app.get_webview_window("main").ok_or("Main window is unavailable")?;
-    let shown_at = {
-        let state = app.state::<StartupState>();
-        let mut handoff = state.0.lock().map_err(|error| error.to_string())?;
-        if handoff.finishing {
+    let state = app.state::<StartupState>();
+    let pending = {
+        let mut handoff = state.handoff.lock().map_err(|error| error.to_string())?;
+        if handoff.workspace_ready {
             return Ok(());
         }
+        handoff.workspace_ready = true;
+        handoff.splash_pending
+    };
+    if pending {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state.splash_resolved.notified(),
+        ).await;
+    }
+    let shown_at = {
+        let mut handoff = state.handoff.lock().map_err(|error| error.to_string())?;
+        handoff.splash_pending = false;
         handoff.finishing = true;
         handoff.artwork_shown_at
     };
@@ -268,13 +285,21 @@ fn show_startup_splash(
     window: tauri::WebviewWindow,
     state: tauri::State<StartupState>,
     artwork_ready: bool,
-) {
-    let Ok(mut handoff) = state.0.lock() else { return; };
-    if window.label() == "signature-splash" && !handoff.finishing && window.show().is_ok()
-        && artwork_ready
-    {
-        handoff.artwork_shown_at.get_or_insert_with(std::time::Instant::now);
+) -> Result<(), String> {
+    if window.label() != "signature-splash" {
+        return Err("Only the Signature Splash window can report artwork readiness".into());
     }
+    let mut handoff = state.handoff.lock().map_err(|error| error.to_string())?;
+    if handoff.finishing || !handoff.splash_pending {
+        return Ok(());
+    }
+    let shown = window.show();
+    if shown.is_ok() && artwork_ready {
+        handoff.artwork_shown_at = Some(std::time::Instant::now());
+    }
+    handoff.splash_pending = false;
+    state.splash_resolved.notify_one();
+    shown.map_err(|error| error.to_string())
 }
 
 fn main() {
@@ -288,6 +313,8 @@ fn main() {
             let enabled = std::fs::read_to_string(app.path().app_config_dir()?.join("visual-splash.enabled"))
                     .map_or(true, |value| value.trim() != "false");
             if enabled {
+                app.state::<StartupState>().handoff.lock()
+                    .map_err(|error| error.to_string())?.splash_pending = true;
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     let result = (|| -> tauri::Result<_> {
@@ -311,7 +338,7 @@ fn main() {
                             .decorations(false).resizable(false).maximizable(false).minimizable(false).closable(false)
                             .always_on_top(true).skip_taskbar(true).focused(false).visible(false)
                             .build()?;
-                        let discard = handle.state::<StartupState>().0.lock()
+                        let discard = handle.state::<StartupState>().handoff.lock()
                             .map(|handoff| handoff.finishing && handoff.artwork_shown_at.is_none())
                             .unwrap_or(true);
                         if discard {
@@ -321,7 +348,11 @@ fn main() {
                     })();
                     if let Err(error) = result {
                         eprintln!("Could not create Signature Splash: {error}");
-                        if let Some(main) = handle.get_webview_window("main") { let _ = main.show(); }
+                        let state = handle.state::<StartupState>();
+                        if let Ok(mut handoff) = state.handoff.lock() {
+                            handoff.splash_pending = false;
+                            state.splash_resolved.notify_one();
+                        };
                     }
                 });
             }
