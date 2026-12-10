@@ -228,15 +228,34 @@ fn store_signature_splash_preference(app: tauri::AppHandle, enabled: bool) -> Re
 }
 
 #[derive(Default)]
-struct StartupState(std::sync::atomic::AtomicBool);
+struct StartupState(std::sync::Mutex<StartupHandoff>);
+
+#[derive(Default)]
+struct StartupHandoff {
+    finishing: bool,
+    artwork_shown_at: Option<std::time::Instant>,
+}
 
 #[tauri::command]
-fn finish_startup(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+async fn finish_startup(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     use tauri::Manager;
-    use std::sync::atomic::Ordering;
     let main = app.get_webview_window("main").ok_or("Main window is unavailable")?;
+    let shown_at = {
+        let state = app.state::<StartupState>();
+        let mut handoff = state.0.lock().map_err(|error| error.to_string())?;
+        if handoff.finishing {
+            return Ok(());
+        }
+        handoff.finishing = true;
+        handoff.artwork_shown_at
+    };
+    if let Some(shown_at) = shown_at {
+        let remaining = std::time::Duration::from_millis(2000).saturating_sub(shown_at.elapsed());
+        if !remaining.is_zero() {
+            tokio::time::sleep(remaining).await;
+        }
+    }
     main.show().map_err(|error| error.to_string())?;
-    app.state::<StartupState>().0.store(true, Ordering::SeqCst);
     if let Some(splash) = app.get_webview_window("signature-splash") {
         let _ = splash.destroy();
     }
@@ -245,11 +264,16 @@ fn finish_startup(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn show_startup_splash(window: tauri::WebviewWindow, state: tauri::State<StartupState>) {
-    if window.label() == "signature-splash"
-        && !state.0.load(std::sync::atomic::Ordering::SeqCst)
+fn show_startup_splash(
+    window: tauri::WebviewWindow,
+    state: tauri::State<StartupState>,
+    artwork_ready: bool,
+) {
+    let Ok(mut handoff) = state.0.lock() else { return; };
+    if window.label() == "signature-splash" && !handoff.finishing && window.show().is_ok()
+        && artwork_ready
     {
-        let _ = window.show();
+        handoff.artwork_shown_at.get_or_insert_with(std::time::Instant::now);
     }
 }
 
@@ -287,7 +311,10 @@ fn main() {
                             .decorations(false).resizable(false).maximizable(false).minimizable(false).closable(false)
                             .always_on_top(true).skip_taskbar(true).focused(false).visible(false)
                             .build()?;
-                        if handle.state::<StartupState>().0.load(std::sync::atomic::Ordering::SeqCst) {
+                        let discard = handle.state::<StartupState>().0.lock()
+                            .map(|handoff| handoff.finishing && handoff.artwork_shown_at.is_none())
+                            .unwrap_or(true);
+                        if discard {
                             let _ = splash.destroy();
                         }
                         Ok(splash)
